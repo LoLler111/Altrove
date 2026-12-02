@@ -11,6 +11,9 @@ public sealed class AppSettings
     public string? LastReceiverId { get; set; }
     public string? LastMonitor { get; set; }
     public int MaxHeight { get; set; }
+    /// <summary>Shape of the resolutions in Duplica and in Estendi (Altrove.Core.Protocol.ResolutionShapes); null = the mode's own.</summary>
+    public string? MirrorShape { get; set; }
+    public string? ExtendShape { get; set; }
     public int Fps { get; set; } = 60;
     public int BitrateMbps { get; set; } = 12;
     public bool SoftwareEncoder { get; set; }

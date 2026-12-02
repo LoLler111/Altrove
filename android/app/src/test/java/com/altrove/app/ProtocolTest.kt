@@ -14,6 +14,8 @@ import com.altrove.app.protocol.MicStart
 import com.altrove.app.protocol.MicStop
 import com.altrove.app.protocol.Mouse
 import com.altrove.app.protocol.ResolutionChoice
+import com.altrove.app.protocol.ResolutionShapes
+import com.altrove.app.ui.resolutionLabel
 import com.altrove.app.protocol.Ping
 import com.altrove.app.protocol.Start
 import com.altrove.app.protocol.ScreenChoice
@@ -147,6 +149,23 @@ class ProtocolTest {
         assertEquals(ResolutionChoice(1200, 1920, 1200, true), settings.choices.resolutions!![1])
         assertEquals(listOf(100, 125, 150), settings.choices.scales)
         assertEquals("""{"type":"configure","scale":150}""", Messages.encode(Configure(scale = 150)))
+    }
+
+    @Test
+    fun resolution_shapes_match_the_windows_side() {
+        val settings = Messages.parse(
+            """{"type":"settings","mode":"mirror","maxHeight":1080,"fps":60,"bitrateKbps":12000,""" +
+                """"choices":{"modes":["mirror"],"screens":[],"maxHeights":[0],"fps":[60],"bitratesKbps":[12000],""" +
+                """"resolutions":[{"maxHeight":1080,"width":1920,"height":1080,"recommended":true,"shape":"screen"},""" +
+                """{"maxHeight":1080,"width":1728,"height":1080,"recommended":false,"shape":"receiver"}]},"shape":"receiver"}""",
+        ) as StreamSettings
+        assertEquals(ResolutionShapes.RECEIVER, settings.shape)
+        assertEquals(ResolutionChoice(1080, 1728, 1080, false, ResolutionShapes.RECEIVER), settings.choices.resolutions!![1])
+        assertEquals("1728×1080 · a tutto schermo (stirata)", resolutionLabel(settings.choices.resolutions!![1], settings.mode))
+        assertEquals("1920×1080 (Consigliata)", resolutionLabel(settings.choices.resolutions!![0], settings.mode))
+        assertEquals("""{"type":"configure","maxHeight":1080,"shape":"standard"}""", Messages.encode(Configure(maxHeight = 1080, shape = ResolutionShapes.STANDARD)))
+        val hello = Messages.encode(Hello(1, "receiver", "tab", "Tab A", features = listOf(Features.SHAPES)))
+        assertTrue(hello, hello.contains(""""features":["shapes"]"""))
     }
 
     @Test

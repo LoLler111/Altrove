@@ -28,17 +28,18 @@ public interface INv12Converter : IDisposable
 
 public static class Nv12Converters
 {
-    public static INv12Converter Create(GraphicsDevice device, int outputWidth, int outputHeight, bool allowGpu = true)
+    /// <param name="stretch">Fill the output even when its shape is not the source's, instead of black bars.</param>
+    public static INv12Converter Create(GraphicsDevice device, int outputWidth, int outputHeight, bool allowGpu = true, bool stretch = false)
     {
         if (!allowGpu)
-            return new CpuNv12Converter(device, outputWidth, outputHeight);
+            return new CpuNv12Converter(device, outputWidth, outputHeight, stretch);
         try
         {
-            return new GpuNv12Converter(device, outputWidth, outputHeight);
+            return new GpuNv12Converter(device, outputWidth, outputHeight, stretch);
         }
         catch (Exception ex) when (ex is SharpGen.Runtime.SharpGenException or COMException or InvalidCastException or NotSupportedException)
         {
-            return new CpuNv12Converter(device, outputWidth, outputHeight);
+            return new CpuNv12Converter(device, outputWidth, outputHeight, stretch);
         }
     }
 }
@@ -53,6 +54,7 @@ internal sealed class GpuNv12Converter : INv12Converter
     private readonly ID3D11VideoDevice _videoDevice;
     private readonly ID3D11VideoContext _videoContext;
     private readonly int _outputWidth, _outputHeight;
+    private readonly bool _stretch;
     private readonly ID3D11Texture2D[] _outputs = new ID3D11Texture2D[RingSize];
     private readonly ID3D11VideoProcessorOutputView[] _outputViews = new ID3D11VideoProcessorOutputView[RingSize];
     private readonly Nv12Frame[] _frames = new Nv12Frame[RingSize];
@@ -65,8 +67,9 @@ internal sealed class GpuNv12Converter : INv12Converter
     private ID3D11Texture2D? _input;
     private ID3D11VideoProcessorInputView? _inputView;
 
-    public GpuNv12Converter(GraphicsDevice device, int outputWidth, int outputHeight)
+    public GpuNv12Converter(GraphicsDevice device, int outputWidth, int outputHeight, bool stretch = false)
     {
+        _stretch = stretch;
         _device = device;
         _outputWidth = outputWidth;
         _outputHeight = outputHeight;
@@ -198,7 +201,7 @@ internal sealed class GpuNv12Converter : INv12Converter
         var index = _next;
         _next = (_next + 1) % RingSize;
 
-        var destination = FitRect(width, height, _outputWidth, _outputHeight);
+        var destination = FitRect(width, height, _outputWidth, _outputHeight, _stretch);
         _videoContext.VideoProcessorSetStreamSourceRect(_processor!, 0, true, new RawRect(0, 0, width, height));
         _videoContext.VideoProcessorSetStreamDestRect(_processor!, 0, true, destination);
         _videoContext.VideoProcessorSetOutputTargetRect(_processor!, true, new RawRect(0, 0, _outputWidth, _outputHeight));
@@ -208,8 +211,10 @@ internal sealed class GpuNv12Converter : INv12Converter
         return _frames[index];
     }
 
-    internal static RawRect FitRect(int sourceWidth, int sourceHeight, int width, int height)
+    internal static RawRect FitRect(int sourceWidth, int sourceHeight, int width, int height, bool stretch = false)
     {
+        if (stretch)
+            return new RawRect(0, 0, width, height);
         var scale = Math.Min((double)width / sourceWidth, (double)height / sourceHeight);
         var w = (int)Math.Round(sourceWidth * scale);
         var h = (int)Math.Round(sourceHeight * scale);
@@ -243,6 +248,7 @@ internal sealed unsafe class CpuNv12Converter : INv12Converter
 
     private readonly GraphicsDevice _device;
     private readonly int _outputWidth, _outputHeight;
+    private readonly bool _stretch;
     private readonly Nv12Frame[] _frames = new Nv12Frame[RingSize];
     private int _next;
     private ID3D11Texture2D? _staging;
@@ -250,8 +256,9 @@ internal sealed unsafe class CpuNv12Converter : INv12Converter
     private int[] _xMap = [];
     private int[] _yMap = [];
 
-    public CpuNv12Converter(GraphicsDevice device, int outputWidth, int outputHeight)
+    public CpuNv12Converter(GraphicsDevice device, int outputWidth, int outputHeight, bool stretch = false)
     {
+        _stretch = stretch;
         _device = device;
         _outputWidth = outputWidth;
         _outputHeight = outputHeight;
@@ -301,7 +308,7 @@ internal sealed unsafe class CpuNv12Converter : INv12Converter
     // For each output pixel, the source pixel it samples; -1 for the letterbox bars.
     private void BuildMaps(int sourceWidth, int sourceHeight)
     {
-        var fit = GpuNv12Converter.FitRect(sourceWidth, sourceHeight, _outputWidth, _outputHeight);
+        var fit = GpuNv12Converter.FitRect(sourceWidth, sourceHeight, _outputWidth, _outputHeight, _stretch);
         _xMap = new int[_outputWidth];
         _yMap = new int[_outputHeight];
         for (var x = 0; x < _outputWidth; x++)

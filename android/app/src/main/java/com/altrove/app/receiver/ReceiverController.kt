@@ -189,7 +189,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
             codecs = listOf("h264"),
             maxWidth = maxStreamSize().first,
             maxHeight = maxStreamSize().second,
-            features = if (_requirePin.value) listOf(Features.PAIRING) else null,
+            features = listOfNotNull(Features.SHAPES, Features.PAIRING.takeIf { _requirePin.value }),
             audioCodecs = audioCodecs,
         )
         connection.send(Messages.encode(hello))

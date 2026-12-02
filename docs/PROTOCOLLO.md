@@ -85,6 +85,7 @@ Nel proprio `hello` ciascun lato può elencare le funzioni facoltative che gesti
 | `pairing` | ricevitore | prima di tutto il resto il trasmettitore deve abbinarsi (`pair` → `paired`, vedi sotto) (dalla 0.5) |
 | `pairing` | trasmettitore | sa abbinarsi; un ricevitore che chiede l'abbinamento chiude con `bye` `update` chi non lo annuncia (dalla 0.5) |
 | `keyboard` | trasmettitore | accetta i messaggi `key`: il ricevitore scrive sul PC (dalla 0.5) |
+| `shapes` | ricevitore | distingue per `shape` le risoluzioni con la stessa altezza: il trasmettitore gli offre ogni gradino in due forme (dalla 0.5.4) |
 
 Un messaggio facoltativo si manda solo se l'altro lato ha annunciato la funzione. Chi non manda
 `features` (le versioni 0.1) non ne gestisce nessuna. Le funzioni nuove non cambiano `protocol`.
@@ -152,10 +153,12 @@ Fine della trasmissione; la connessione può restare aperta per un nuovo `start`
     "modes": ["mirror", "extend"],
     "screens": [{ "id": "\\\\.\\DISPLAY1", "name": "Schermo 1 – 3440×1440" }],
     "maxHeights": [0, 1080, 720], "fps": [60, 30], "bitratesKbps": [6000, 12000, 20000, 30000],
-    "resolutions": [{ "maxHeight": 1200, "width": 1920, "height": 1200, "recommended": true },
-                    { "maxHeight": 1600, "width": 2560, "height": 1600, "recommended": false }],
+    "resolutions": [{ "maxHeight": 1600, "width": 2560, "height": 1600, "recommended": false, "shape": "receiver" },
+                    { "maxHeight": 1600, "width": 2844, "height": 1600, "recommended": false, "shape": "standard" },
+                    { "maxHeight": 1200, "width": 1920, "height": 1200, "recommended": true, "shape": "receiver" }],
     "scales": [100, 125, 150, 175, 200] },
   "scale": 125,
+  "shape": "receiver",
   "notice": "…" }
 ```
 Cosa si sta trasmettendo e cosa il ricevitore può chiedere. Arriva dopo ogni `start` e ogni volta che
@@ -168,6 +171,12 @@ qualcosa cambia.
   correnti (`width`×`height` è quello che arriverà davvero), dalla più grande alla più piccola. `recommended` è la
   più grande che sta nello schermo del ricevitore. Con `resolutions`, `maxHeight` è quello della risoluzione in uso
   (mai `0`); il ricevitore la chiede con `configure` e `maxHeight`. `maxHeights` resta per i ricevitori 0.2.
+- `shape` (dalla 0.5.4), in ogni risoluzione e nel messaggio (quella in uso): la forma. In `mirror` `screen` (la forma
+  dello schermo del PC, bande nere sul ricevitore) o `receiver` (la forma del ricevitore: lo schermo del PC stirato
+  a riempirlo, mai più grande dello schermo del PC); in `extend` `receiver` (il monitor virtuale con la forma del
+  ricevitore) o `standard` (16:9). La seconda forma di ogni gradino arriva solo ai ricevitori che annunciano
+  `shapes`, e manca quando coincide con la prima (es. PC e ricevitore entrambi 16:9). Una risoluzione si
+  riconosce da `maxHeight` più `shape`; il ricevitore le chiede insieme con `configure`.
 - `touch` (dalla 0.4): `false` se sul PC tocco e trackpad sono spenti (i messaggi `touch` e `mouse` vengono ignorati).
 - `scale` e `choices.scales` (dalla 0.3, funzione `scale`): la scala di Windows dello schermo virtuale in
   percentuale. Solo in `extend`; in `mirror` `scales` è vuoto e `scale` manca.
@@ -176,8 +185,8 @@ qualcosa cambia.
 ```json
 { "type": "configure", "mode": "extend", "maxHeight": 720 }
 ```
-Solo i campi da cambiare, fra `mode`, `screen`, `maxHeight`, `fps`, `bitrateKbps`, `scale`, con valori presi da
-`choices`. Il trasmettitore applica senza chiudere la connessione: manda un nuovo `start` (il
+Solo i campi da cambiare, fra `mode`, `screen`, `maxHeight`, `shape`, `fps`, `bitrateKbps`, `scale`, con valori presi da
+`choices`. Senza `shape` resta la forma scelta l'ultima volta in quella modalità. Il trasmettitore applica senza chiudere la connessione: manda un nuovo `start` (il
 ricevitore fa ripartire il decoder) e un nuovo `settings`. Se non può, rimanda il `settings` di prima
 con un `notice`.
 

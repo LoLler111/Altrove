@@ -94,6 +94,9 @@ object Features {
 
     /** The sender accepts [Key] messages: this device types on the PC. */
     const val KEYBOARD = "keyboard"
+
+    /** This receiver: it tells resolutions of the same height apart by [ResolutionChoice.shape]. */
+    const val SHAPES = "shapes"
 }
 
 object ByeReasons {
@@ -169,6 +172,13 @@ object StreamModes {
     const val EXTEND = "extend"
 }
 
+/** The shape of a resolution: mirror offers the PC screen's and this device's (stretched), extend this device's and 16:9. */
+object ResolutionShapes {
+    const val SCREEN = "screen"
+    const val RECEIVER = "receiver"
+    const val STANDARD = "standard"
+}
+
 @Serializable
 data class ScreenChoice(val id: String, val name: String)
 
@@ -184,9 +194,9 @@ data class SettingsChoices(
     val scales: List<Int>? = null,
 )
 
-/** A resolution the sender offers: [maxHeight] is what to ask for, [width]×[height] what arrives. */
+/** A resolution the sender offers: [maxHeight] and [shape] are what to ask for, [width]×[height] what arrives. */
 @Serializable
-data class ResolutionChoice(val maxHeight: Int, val width: Int, val height: Int, val recommended: Boolean = false)
+data class ResolutionChoice(val maxHeight: Int, val width: Int, val height: Int, val recommended: Boolean = false, val shape: String? = null)
 
 /** What the sender is streaming and what can be changed; [maxHeight] 0 means automatic. */
 @Serializable
@@ -203,6 +213,7 @@ data class StreamSettings(
     val audio: Boolean? = null,
     val touch: Boolean? = null,
     val mic: Boolean? = null,
+    val shape: String? = null,
 ) : ControlMessage()
 
 /** A request to change some settings; null fields stay as they are. */
@@ -217,6 +228,7 @@ data class Configure(
     val scale: Int? = null,
     val audio: Boolean? = null,
     val mic: Boolean? = null,
+    val shape: String? = null,
 ) : ControlMessage()
 
 /** One finger, at a position on the streamed image from 0 to 1. */

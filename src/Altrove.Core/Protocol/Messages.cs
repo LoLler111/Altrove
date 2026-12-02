@@ -77,6 +77,17 @@ public static class StreamModes
     public const string Extend = "extend";
 }
 
+/// <summary>
+/// The shape of a resolution choice (docs/PROTOCOLLO.md, <c>shape</c>). Duplica offers the PC screen's shape and the
+/// receiver's (the PC screen stretched to fill it); Estendi the receiver's and the standard 16:9.
+/// </summary>
+public static class ResolutionShapes
+{
+    public const string Screen = "screen";
+    public const string Receiver = "receiver";
+    public const string Standard = "standard";
+}
+
 /// <summary>Optional abilities a peer lists in its hello (docs/PROTOCOLLO.md, "features").</summary>
 public static class Features
 {
@@ -103,6 +114,9 @@ public static class Features
 
     /// <summary>The sender accepts key messages: the receiver types on the PC.</summary>
     public const string Keyboard = "keyboard";
+
+    /// <summary>Receiver: it tells resolutions of the same height apart by their shape (choices.resolutions[].shape).</summary>
+    public const string Shapes = "shapes";
 }
 
 public static class TouchStates
@@ -188,8 +202,11 @@ public sealed record SettingsChoices(
     IReadOnlyList<ResolutionChoice>? Resolutions = null,
     IReadOnlyList<int>? Scales = null);
 
-/// <summary>One resolution the receiver may pick: what <c>MaxHeight</c> gives in the current mode, <c>Width</c>×<c>Height</c>.</summary>
-public sealed record ResolutionChoice(int MaxHeight, int Width, int Height, bool Recommended);
+/// <summary>
+/// One resolution the receiver may pick: what <c>MaxHeight</c> and <c>Shape</c> (<see cref="ResolutionShapes"/>) give in
+/// the current mode, <c>Width</c>×<c>Height</c>.
+/// </summary>
+public sealed record ResolutionChoice(int MaxHeight, int Width, int Height, bool Recommended, string? Shape = null);
 
 /// <summary>What is being streamed, and what the receiver can change. <c>MaxHeight</c> 0 means automatic.</summary>
 public sealed record SettingsMessage(
@@ -203,7 +220,8 @@ public sealed record SettingsMessage(
     int? Scale = null,
     bool? Audio = null,
     bool? Touch = null,
-    bool? Mic = null) : ControlMessage;
+    bool? Mic = null,
+    string? Shape = null) : ControlMessage;
 
 /// <summary>A receiver's request to change some settings; null fields stay as they are.</summary>
 public sealed record ConfigureMessage(
@@ -214,7 +232,8 @@ public sealed record ConfigureMessage(
     int? BitrateKbps = null,
     int? Scale = null,
     bool? Audio = null,
-    bool? Mic = null) : ControlMessage;
+    bool? Mic = null,
+    string? Shape = null) : ControlMessage;
 
 /// <summary>One finger on the receiver's screen, at a position on the streamed image from 0 to 1.</summary>
 public sealed record TouchPointer(int Id, double X, double Y, string State);

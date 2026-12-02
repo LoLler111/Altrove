@@ -45,7 +45,9 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 - Tastiera: `ui/RemoteKeyboard.kt` (campo invisibile + barra con Esc/Tab/Ctrl/Alt/Win/frecce), traduzione in
   `receiver/KeyboardMapper.kt`; sul PC `Core/Input/KeyStrokes` (testato) → `Capture/Input/KeyboardInjector` (SendInput, testo Unicode).
 - Risoluzioni: `Core/Video/ResolutionPlanner` (Duplica: lo schermo rimpicciolito, mai ingrandito; Estendi: forma del
-  ricevitore, anche più grande). Ogni scelta ha come chiave l'altezza risultante. Il ricevitore riporta in `maxWidth`/`maxHeight`
+  ricevitore, anche più grande). Ogni gradino in due forme (`shape`): Duplica quella del PC e quella del ricevitore
+(conversione stirata, `ScreenVideoSource(stretch:)`), Estendi quella del ricevitore e 16:9; la seconda solo ai ricevitori
+con `shapes`, e ogni modalità ricorda la sua (`MirrorShape`/`ExtendShape`). Chiave di ogni scelta: altezza risultante più forma. Il ricevitore riporta in `maxWidth`/`maxHeight`
   il limite del decoder, non del proprio schermo. Trackpad: gesti in `receiver/TrackpadGestures.kt`, puntatore in
   `Capture/Input/MouseInjector`. Scala di Estendi: `VirtualDisplay/DisplayScale` (richieste DPI non documentate -3/-4).
 - Audio: `Capture/Audio/LoopbackAudio` (WASAPI loopback con NAudio, Opus a 10 ms con Concentus, oppure PCM) →

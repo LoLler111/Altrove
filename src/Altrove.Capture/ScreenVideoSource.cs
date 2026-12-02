@@ -27,6 +27,7 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
 
     private readonly MonitorInfo _monitor;
     private readonly bool _preferSoftware;
+    private readonly bool _stretch;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly object _lock = new();
     private EncoderSettings? _settings;
@@ -39,10 +40,12 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
     private int _recovering;
     private int _recoveries;
 
-    public ScreenVideoSource(MonitorInfo monitor, bool preferSoftware = false)
+    /// <param name="stretch">The stream fills its size even when its shape is not the monitor's (Duplica in the receiver's shape).</param>
+    public ScreenVideoSource(MonitorInfo monitor, bool preferSoftware = false, bool stretch = false)
     {
         _monitor = monitor;
         _preferSoftware = preferSoftware;
+        _stretch = stretch;
     }
 
     public (int Width, int Height) SourceSize => _capture is { } c ? (c.Width, c.Height) : (_monitor.Width, _monitor.Height);
@@ -79,7 +82,7 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
         {
             var device = GraphicsDevice.CreateFor(_monitor);
             _device = device;
-            var converter = Nv12Converters.Create(device, settings.Width, settings.Height, allowGpu: !BrokenGpuConverters.ContainsKey(device.AdapterName));
+            var converter = Nv12Converters.Create(device, settings.Width, settings.Height, allowGpu: !BrokenGpuConverters.ContainsKey(device.AdapterName), stretch: _stretch);
             _converter = converter;
             var encoder = H264Encoder.Create(device, settings, converter.ProducesTextures, _preferSoftware, BrokenEncoders.Keys.ToHashSet());
             _encoder = encoder;

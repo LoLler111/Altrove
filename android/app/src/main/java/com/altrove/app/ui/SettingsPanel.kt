@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.altrove.app.protocol.Configure
 import com.altrove.app.protocol.Features
+import com.altrove.app.protocol.ResolutionChoice
+import com.altrove.app.protocol.ResolutionShapes
 import com.altrove.app.protocol.StreamModes
 import com.altrove.app.receiver.InputMode
 import com.altrove.app.receiver.ReceiverController
@@ -132,10 +134,12 @@ fun SettingsPanel(
             Section("RISOLUZIONE")
             val resolutions = current.choices.resolutions
             if (resolutions != null) {
-                Dropdown(resolutions.map { it.maxHeight }, current.maxHeight, enabled, { h ->
-                    val choice = resolutions.first { it.maxHeight == h }
-                    "${choice.width}×${choice.height}" + if (choice.recommended) " (Consigliata)" else ""
-                }) { receiver.configure(Configure(maxHeight = it)) }
+                // Two shapes can share a height: the one in use is the one with the shape in use too.
+                val inUse = resolutions.firstOrNull { it.maxHeight == current.maxHeight && it.shape == current.shape }
+                    ?: resolutions.firstOrNull { it.maxHeight == current.maxHeight }
+                Dropdown(resolutions, inUse, enabled, { resolutionLabel(it, current.mode) }) {
+                    receiver.configure(Configure(maxHeight = it.maxHeight, shape = it.shape))
+                }
             } else {
                 // A 0.2 PC: its own short list.
                 Chips(current.choices.maxHeights, current.maxHeight, enabled, { if (it == 0) "Automatica" else "${it}p" }) {
@@ -279,4 +283,15 @@ private fun <T> Chips(values: List<T>, selected: T?, enabled: Boolean, label: (T
 private fun modeLabel(mode: String) = when (mode) {
     StreamModes.EXTEND -> "Estendi"
     else -> "Duplica"
+}
+
+/** "1920×1200", plus what sets it apart from the other shape of the same step. */
+internal fun resolutionLabel(choice: ResolutionChoice, mode: String): String {
+    val size = "${choice.width}×${choice.height}"
+    val shape = when {
+        mode == StreamModes.MIRROR && choice.shape == ResolutionShapes.RECEIVER -> " · a tutto schermo (stirata)"
+        mode == StreamModes.EXTEND && choice.shape == ResolutionShapes.STANDARD -> " · 16:9"
+        else -> ""
+    }
+    return size + shape + if (choice.recommended) " (Consigliata)" else ""
 }

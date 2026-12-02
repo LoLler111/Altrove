@@ -71,7 +71,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         ModeChoices.Add(new Choice<string> { Label = "Estendi", Value = StreamModes.Extend });
         Select(ModeChoices, ModeChoices.FirstOrDefault(c => c.Value == _settings.Mode) ?? ModeChoices[0]);
         foreach (var choice in ModeChoices)
-            choice.PropertyChanged += (_, _) => OnPropertyChanged(nameof(IsExtend));
+            choice.PropertyChanged += (_, _) =>
+            {
+                OnPropertyChanged(nameof(IsExtend));
+                FillShapeChoices();
+            };
+        _mirrorShape = Altrove.Core.Video.ResolutionPlanner.ShapeFor(StreamModes.Mirror, _settings.MirrorShape);
+        _extendShape = Altrove.Core.Video.ResolutionPlanner.ShapeFor(StreamModes.Extend, _settings.ExtendShape);
+        ShapeChoices.CollectionChanged += (_, e) =>
+        {
+            foreach (var added in e.NewItems?.OfType<ObservableObject>() ?? [])
+                added.PropertyChanged += OnChoiceChanged;
+        };
+        FillShapeChoices();
 
         foreach (var (label, value) in new[] { ("Automatica", 0), ("2160p", 2160), ("1440p", 1440), ("1080p", 1080), ("720p", 720) })
             ResolutionChoices.Add(new Choice<int> { Label = label, Value = value });
@@ -139,10 +151,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     // ---- Choices changed on the PC during a stream ----
 
     /// <summary>The choices the running stream was started with.</summary>
-    private (string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software)? _applied;
+    private (string? Mode, string? Monitor, int Height, string Shape, int Fps, int Mbps, bool Software)? _applied;
 
-    private (string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software) CurrentChoices() =>
-        (Selected(ModeChoices), Selected(MonitorChoices)?.DeviceName, Selected(ResolutionChoices), Selected(FpsChoices), Selected(BitrateChoices), SoftwareEncoder);
+    private (string? Mode, string? Monitor, int Height, string Shape, int Fps, int Mbps, bool Software) CurrentChoices() =>
+        (Selected(ModeChoices), Selected(MonitorChoices)?.DeviceName, Selected(ResolutionChoices), CurrentShape, Selected(FpsChoices), Selected(BitrateChoices), SoftwareEncoder);
 
     /// <summary>Settings can be changed while idle and while streaming, not while connecting or reconnecting.</summary>
     public bool CanChangeChoices => State is SessionState.Idle or SessionState.Streaming;
@@ -198,11 +210,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private void RestoreChoices((string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software) choices)
+    private void RestoreChoices((string? Mode, string? Monitor, int Height, string Shape, int Fps, int Mbps, bool Software) choices)
     {
         Select(ModeChoices, ModeChoices.FirstOrDefault(c => c.Value == choices.Mode));
         Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == choices.Monitor));
         SelectHeight(choices.Height);
+        SetShape(choices.Mode, choices.Shape);
         Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == choices.Fps));
         Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == choices.Mbps));
         SoftwareEncoder = choices.Software;
@@ -286,6 +299,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public ObservableCollection<Choice<MonitorInfo>> MonitorChoices { get; } = [];
     public ObservableCollection<Choice<string>> ModeChoices { get; } = [];
     public ObservableCollection<Choice<int>> ResolutionChoices { get; } = [];
+    /// <summary>The two shapes of the current mode (<see cref="ResolutionShapes"/>).</summary>
+    public ObservableCollection<Choice<string>> ShapeChoices { get; } = [];
     public ObservableCollection<Choice<int>> FpsChoices { get; } = [];
     public ObservableCollection<Choice<int>> BitrateChoices { get; } = [];
 
@@ -795,6 +810,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private MouseInjector? _mouse;
     private MonitorInfo? _streamTarget;
+    /// <summary>The size being streamed, to find it among the resolutions when it was asked as "automatic".</summary>
+    private (int Width, int Height)? _streamSize;
 
     private void OnTouch(TouchMessage touch)
     {
@@ -815,6 +832,56 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         if (AllowTouch)
             _keyboard?.Inject(key);
+    }
+
+    // ---- Shape of the resolutions: each mode remembers its own ----
+
+    private string _mirrorShape;
+    private string _extendShape;
+    private string? _shapeChoicesMode;
+
+    /// <summary>The shape of the current mode: Duplica the PC screen's or the receiver's (stretched), Estendi the receiver's or 16:9.</summary>
+    private string CurrentShape => IsExtend ? _extendShape : _mirrorShape;
+
+    /// <summary>The shape chips of the current mode, when the mode changed.</summary>
+    private void FillShapeChoices()
+    {
+        var mode = IsExtend ? StreamModes.Extend : StreamModes.Mirror;
+        if (_shapeChoicesMode == mode)
+            return;
+        _shapeChoicesMode = mode;
+        (string Label, string Value)[] shapes = mode == StreamModes.Extend
+            ? [("Come il ricevitore", ResolutionShapes.Receiver), ("16:9 standard", ResolutionShapes.Standard)]
+            : [("Come lo schermo del PC", ResolutionShapes.Screen), ("A tutto schermo sul ricevitore", ResolutionShapes.Receiver)];
+        ShapeChoices.Clear();
+        foreach (var (label, value) in shapes)
+        {
+            var chip = new Choice<string> { Label = label, Value = value, IsSelected = value == (mode == StreamModes.Extend ? _extendShape : _mirrorShape) };
+            chip.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(Choice<string>.IsSelected) && chip.IsSelected)
+                {
+                    if (mode == StreamModes.Extend)
+                        _extendShape = value;
+                    else
+                        _mirrorShape = value;
+                }
+            };
+            ShapeChoices.Add(chip);
+        }
+    }
+
+    /// <summary>Remembers <paramref name="shape"/> for <paramref name="mode"/> and shows it if that mode is the current one.</summary>
+    private void SetShape(string? mode, string? shape)
+    {
+        var extend = mode == StreamModes.Extend;
+        var normalized = Altrove.Core.Video.ResolutionPlanner.ShapeFor(extend ? StreamModes.Extend : StreamModes.Mirror, shape);
+        if (extend)
+            _extendShape = normalized;
+        else
+            _mirrorShape = normalized;
+        if (_shapeChoicesMode == (extend ? StreamModes.Extend : StreamModes.Mirror))
+            Select(ShapeChoices, ShapeChoices.FirstOrDefault(c => c.Value == normalized));
     }
 
     /// <summary>Selects the resolution chip for <paramref name="height"/>, adding one if a receiver picked a height the PC does not list.</summary>
@@ -843,10 +910,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private IReadOnlyList<ResolutionChoice> ResolutionsFor(SenderSession session)
     {
         var (w, h, maxW, maxH) = ReceiverLimits(session);
+        // Both shapes of every step only for a receiver that tells them apart: an older one keys by height alone.
+        var bothShapes = session.Receiver.Supports(Features.Shapes);
         if (IsExtend)
-            return Altrove.Core.Video.ResolutionPlanner.Extend(w, h, maxW, maxH);
+            return Altrove.Core.Video.ResolutionPlanner.Extend(w, h, maxW, maxH, bothShapes);
         var screen = Selected(MonitorChoices)!;
-        return Altrove.Core.Video.ResolutionPlanner.Mirror(screen.Width, screen.Height, maxW, maxH, w, h);
+        return Altrove.Core.Video.ResolutionPlanner.Mirror(screen.Width, screen.Height, maxW, maxH, w, h, bothShapes);
     }
 
     /// <summary>
@@ -857,6 +926,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         var extend = IsExtend;
         var maxHeight = Selected(ResolutionChoices);
+        var shape = CurrentShape;
         var fps = Selected(FpsChoices);
         var previous = _source;
         _source = null;
@@ -873,7 +943,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             // A new monitor exactly the receiver's shape, streamed 1:1: no scaling, no black bars.
             Status = $"Creo lo schermo virtuale per {_receiverName}…";
             var (w, h, maxW, maxH) = ReceiverLimits(session);
-            var size = Altrove.Core.Video.ResolutionPlanner.ExtendSize(w, h, maxW, maxH, maxHeight);
+            var size = Altrove.Core.Video.ResolutionPlanner.ExtendSize(w, h, maxW, maxH, maxHeight, shape);
             _virtualAttached = true;
             target = await VirtualMonitor.AttachAsync(new DisplayMode(size.Width, size.Height, fps), token);
             (width, height) = (target.Width & ~1, target.Height & ~1);
@@ -891,11 +961,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             var chosen = Selected(MonitorChoices)!;
             target = Monitors.List().FirstOrDefault(m => m.DeviceName.Equals(chosen.DeviceName, StringComparison.OrdinalIgnoreCase)) ?? chosen;
             var (w, h, maxW, maxH) = ReceiverLimits(session);
-            (width, height) = Altrove.Core.Video.ResolutionPlanner.MirrorSize(target.Width, target.Height, maxW, maxH, w, h, maxHeight);
+            (width, height) = Altrove.Core.Video.ResolutionPlanner.MirrorSize(target.Width, target.Height, maxW, maxH, w, h, maxHeight, shape);
         }
 
         var settings = new EncoderSettings(width, height, fps, Selected(BitrateChoices) * 1000);
-        var source = new ScreenVideoSource(target, SoftwareEncoder);
+        // Duplica in the receiver's shape: the PC screen stretched to fill it, no black bars.
+        var source = new ScreenVideoSource(target, SoftwareEncoder, stretch: !extend && shape == ResolutionShapes.Receiver);
         _source = source;
         string Describe() => extend
             ? $"{_receiverName} è un nuovo schermo a destra degli altri: {width}×{height}, {fps} fps · {source.EncoderName}"
@@ -919,6 +990,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _touch?.SetTarget(target);
         _mouse?.SetTarget(target);
         _streamTarget = target;
+        _streamSize = (width, height);
         _applied = CurrentChoices();
         session.SendSettings(CurrentSettings(null));
         Status = Describe();
@@ -934,15 +1006,17 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         // The resolutions as this receiver would get them now; the one in use, never "automatic".
         IReadOnlyList<ResolutionChoice>? resolutions = null;
         var maxHeight = Selected(ResolutionChoices);
+        var shape = CurrentShape;
         if (_session is { } session)
         {
             resolutions = ResolutionsFor(session);
-            var streaming = _streamTarget is { } t && IsExtend ? (t.Width & ~1, t.Height & ~1) : ((int, int)?)null;
-            var inUse = resolutions.FirstOrDefault(r => r.MaxHeight == maxHeight)
+            var streaming = _streamTarget is { } t && IsExtend ? (t.Width & ~1, t.Height & ~1) : _streamSize;
+            var inUse = resolutions.FirstOrDefault(r => r.MaxHeight == maxHeight && r.Shape == shape)
                 ?? (streaming is { } s ? resolutions.FirstOrDefault(r => (r.Width, r.Height) == s) : null)
+                ?? resolutions.FirstOrDefault(r => r.MaxHeight == maxHeight)
                 ?? resolutions.FirstOrDefault(r => r.Recommended);
             if (inUse is not null)
-                maxHeight = inUse.MaxHeight;
+                (maxHeight, shape) = (inUse.MaxHeight, inUse.Shape ?? shape);
         }
 
         // The virtual monitor's Windows scale, only in Estendi.
@@ -972,7 +1046,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             scale,
             AudioCodecFor(_session) is null ? null : _audio is not null,
             AllowTouch,
-            UsbIpSetup.IsInstalled ? _mic is not null : null);
+            UsbIpSetup.IsInstalled ? _mic is not null : null,
+            shape);
     }
 
     /// <summary>The receiver asked for other settings: apply them to the running stream, or put the old ones back.</summary>
@@ -988,7 +1063,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (_session is not { } session || State != SessionState.Streaming)
                 return;
             var before = (Mode: Selected(ModeChoices), Monitor: Selected(MonitorChoices), Height: Selected(ResolutionChoices),
-                Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices));
+                Shape: CurrentShape, Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices));
 
             string? notice = null;
             if (request.Mode is { } mode && mode != before.Mode)
@@ -1007,6 +1082,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == screen) ?? MonitorChoices.FirstOrDefault(c => c.IsSelected));
             if (request.MaxHeight is { } height and >= 0)
                 SelectHeight(height);
+            if (request.Shape is { } shape)
+                SetShape(Selected(ModeChoices), shape);
 
             // The scale changes the virtual monitor in place: no new stream.
             if (request.Scale is { } percent && IsExtend && _streamTarget is { IsVirtual: true } virtualMonitor)
@@ -1025,7 +1102,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value * 1000 == kbps) ?? BitrateChoices.First(c => c.IsSelected));
 
             var after = (Mode: Selected(ModeChoices), Monitor: Selected(MonitorChoices), Height: Selected(ResolutionChoices),
-                Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices));
+                Shape: CurrentShape, Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices));
             // Sound on or off changes nothing else.
             if (request.Audio is { } wantAudio)
                 SendAudio = wantAudio; // OnSendAudioChanged turns it on or off
@@ -1049,6 +1126,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 Select(ModeChoices, ModeChoices.FirstOrDefault(c => c.Value == before.Mode));
                 Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value == before.Monitor));
                 SelectHeight(before.Height);
+                SetShape(before.Mode, before.Shape);
                 Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == before.Fps));
                 Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == before.Mbps));
                 SaveChoices();
@@ -1139,6 +1217,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _audio?.Dispose();
         _audio = null;
         _streamTarget = null;
+        _streamSize = null;
         if (source is not null)
             await source.DisposeAsync();
         if (_virtualAttached && !keepVirtualMonitor)
@@ -1163,6 +1242,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (Selected(MonitorChoices) is { } monitor)
             _settings.LastMonitor = monitor.DeviceName;
         _settings.MaxHeight = Selected(ResolutionChoices);
+        _settings.MirrorShape = _mirrorShape;
+        _settings.ExtendShape = _extendShape;
         _settings.Fps = Selected(FpsChoices);
         _settings.BitrateMbps = Selected(BitrateChoices);
         _settings.Mode = Selected(ModeChoices) ?? StreamModes.Mirror;

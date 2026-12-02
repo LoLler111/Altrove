@@ -171,6 +171,10 @@
                         <TextBlock Style="{StaticResource SectionTitle}" Text="RISOLUZIONE" />
                         <ItemsControl ItemsSource="{Binding ResolutionChoices}" Tag="resolution"
                                       ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="FORMA" Margin="0,8,0,8" />
+                        <ItemsControl ItemsSource="{Binding ShapeChoices}" Tag="shape"
+                                      ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}"
+                                      ToolTip="Duplica: la forma dello schermo del PC (bande nere sul ricevitore) o quella del ricevitore (lo schermo del PC stirato a riempirlo). Estendi: la forma del ricevitore o un monitor 16:9 standard." />
                         <TextBlock Style="{StaticResource SectionTitle}" Text="FLUIDITÀ" Margin="0,8,0,8" />
                         <ItemsControl ItemsSource="{Binding FpsChoices}" Tag="fps"
                                       ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />

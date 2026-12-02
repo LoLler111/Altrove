@@ -199,6 +199,22 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void Resolution_shapes_match_the_android_side()
+    {
+        var json = new SettingsMessage(StreamModes.Mirror, null, 1080, 60, 12000,
+            new SettingsChoices([StreamModes.Mirror], [], [0], [60], [12000],
+                [new ResolutionChoice(1080, 1920, 1080, true, ResolutionShapes.Screen), new ResolutionChoice(1080, 1728, 1080, false, ResolutionShapes.Receiver)]),
+            Shape: ResolutionShapes.Receiver).ToJson();
+        Assert.Contains("{\"maxHeight\":1080,\"width\":1728,\"height\":1080,\"recommended\":false,\"shape\":\"receiver\"}", json);
+        Assert.EndsWith("\"shape\":\"receiver\"}", json);
+        var configure = Assert.IsType<ConfigureMessage>(ControlMessage.Parse("{\"type\":\"configure\",\"maxHeight\":1080,\"shape\":\"standard\"}"));
+        Assert.Equal(new ConfigureMessage(MaxHeight: 1080, Shape: ResolutionShapes.Standard), configure);
+        var hello = Assert.IsType<HelloMessage>(ControlMessage.Parse(
+            "{\"type\":\"hello\",\"protocol\":1,\"role\":\"receiver\",\"id\":\"tab\",\"name\":\"Tab A\",\"features\":[\"shapes\"]}"));
+        Assert.True(hello.Supports(Features.Shapes));
+    }
+
+    [Fact]
     public void Audio_messages_and_packets_match_the_android_side()
     {
         Assert.Equal("{\"type\":\"audioStart\",\"codec\":\"opus\",\"sampleRate\":48000,\"channels\":2,\"frameMs\":10}",
