@@ -67,6 +67,9 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 ## Rilasci e aggiornamenti
 - Repository pubblico `LoLler111/Altrove`; un tag `vX.Y.Z` uguale a `version.txt` fa partire `.github/workflows/release.yml`
   (`publish.ps1` + `vpk upload github`, APK aggiunto prima di togliere la bozza). Schema copiato da SoundBoardKing.
+- Dalle sessioni cloud il push dei tag non passa: si avvia lo stesso workflow a mano su main
+  (`gh api -X POST repos/LoLler111/Altrove/actions/workflows/release.yml/dispatches -f ref=main`), che prende la
+  versione da `version.txt` e crea il tag su quel commit prima di pubblicare.
 - Windows: Velopack (`Program.Main` → `VelopackApp.Build().Run()`, `UpdateService`). Si aggiorna solo se installato
   con Setup.exe o dallo zip Portable. Prova locale: `ALTROVE_UPDATE_SOURCE=<cartella di artifacts\releases>`.
 - Android: pacchetto `com.altrove.app` (definitivo). `update/UpdateController` legge `releases/latest` di GitHub,

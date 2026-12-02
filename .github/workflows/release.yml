@@ -1,10 +1,13 @@
 # Pushing a tag like v1.2.3 builds the Windows app and the Android APK, runs the tests and
 # publishes the GitHub release both apps update from. The tag must match version.txt.
+# It can also be started by hand on main (where a tag cannot be pushed, e.g. from a cloud
+# session): the version comes from version.txt and the tag is made on that commit at the end.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -23,8 +26,16 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content version.txt -Raw).Trim()
-          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Il tag $env:GITHUB_REF_NAME non corrisponde a version.txt ($version)." }
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            if ($env:GITHUB_REF -ne 'refs/heads/main') { throw "L'avvio a mano pubblica solo da main, non da $env:GITHUB_REF." }
+            git ls-remote --exit-code --tags origin "refs/tags/v$version" | Out-Null
+            if ($LASTEXITCODE -eq 0) { throw "Il tag v$version esiste già: aggiorna version.txt." }
+            $global:LASTEXITCODE = 0
+          } elseif ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "Il tag $env:GITHUB_REF_NAME non corrisponde a version.txt ($version)."
+          }
           "VERSION=$version" >> $env:GITHUB_ENV
+          "TAG=v$version" >> $env:GITHUB_ENV
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -82,8 +93,14 @@ jobs:
         # downloaded for the delta. The release stays a draft until the APK is there too, so the
         # tablet never sees a "latest" release without it.
         run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # Pushed with the workflow's own token, so it does not start this workflow a second time.
+            git tag $env:TAG $env:GITHUB_SHA
+            git push origin "refs/tags/$env:TAG"
+            if ($LASTEXITCODE -ne 0) { throw "Push del tag $env:TAG non riuscito." }
+          }
           vpk upload github --outputDir artifacts/releases --repoUrl "https://github.com/$env:GITHUB_REPOSITORY" `
-            --token $env:GITHUB_TOKEN --tag $env:GITHUB_REF_NAME --releaseName "Altrove $env:VERSION"
+            --token $env:GITHUB_TOKEN --tag $env:TAG --releaseName "Altrove $env:VERSION"
           if ($LASTEXITCODE -ne 0) { throw 'vpk upload failed.' }
-          gh release upload $env:GITHUB_REF_NAME artifacts/releases/Altrove-android.apk
-          gh release edit $env:GITHUB_REF_NAME --draft=false --latest
+          gh release upload $env:TAG artifacts/releases/Altrove-android.apk
+          gh release edit $env:TAG --draft=false --latest
