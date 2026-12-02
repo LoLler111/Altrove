@@ -917,7 +917,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             await session.StartAsync(source, settings, streamMode, token);
         App.Log($"Video: {width}×{height}, {fps} fps con {source.EncoderName}.");
         _touch?.SetTarget(target);
-        _mouse?.SetTarget(target);
+        // Mirror: the cursor goes on the streamed screen, the one the receiver shows. Extend: it stays on the PC's
+        // screens, and the receiver's trackpad brings it over with its first gesture.
+        _mouse?.SetTarget(target, bringCursor: !extend);
         _streamTarget = target;
         _applied = CurrentChoices();
         session.SendSettings(CurrentSettings(null));

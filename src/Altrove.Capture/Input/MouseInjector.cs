@@ -5,7 +5,8 @@ namespace Altrove.Capture.Input;
 
 /// <summary>
 /// The receiver as a trackpad: relative moves (fractions of the streamed image) move the real pointer, kept
-/// inside the streamed monitor; buttons and the wheel go through SendInput like a real mouse.
+/// inside the streamed monitor; buttons and the wheel go through SendInput like a real mouse. A cursor on
+/// another monitor is brought to the middle of the streamed one by the first trackpad gesture.
 /// </summary>
 public sealed class MouseInjector
 {
@@ -15,19 +16,22 @@ public sealed class MouseInjector
     private double _restX, _restY, _wheelRestX, _wheelRestY;
     private readonly HashSet<string> _pressed = [];
 
-    public MouseInjector(MonitorInfo target) => SetTarget(target);
+    public MouseInjector(MonitorInfo target) => SetTarget(target, bringCursor: false);
 
     /// <summary>Inputs Windows refused, e.g. while an elevated window or the secure desktop has the focus.</summary>
     public int Failures { get; private set; }
 
-    /// <summary>The pointer moves on this monitor from now on; if it is elsewhere it jumps to its middle.</summary>
-    public void SetTarget(MonitorInfo target)
+    /// <summary>
+    /// The pointer moves on this monitor from now on. With <paramref name="bringCursor"/> a cursor elsewhere jumps
+    /// to its middle right away; otherwise it stays where it is until the first trackpad gesture.
+    /// </summary>
+    public void SetTarget(MonitorInfo target, bool bringCursor)
     {
         lock (_lock)
         {
             _target = (target.Left, target.Top, target.Width, target.Height);
-            if (GetCursorPos(out var p) && !Inside(p.X, p.Y))
-                SetCursorPos(target.Left + target.Width / 2, target.Top + target.Height / 2);
+            if (bringCursor)
+                BringCursor();
         }
     }
 
@@ -35,6 +39,8 @@ public sealed class MouseInjector
     {
         lock (_lock)
         {
+            if (message.Action != MouseActions.Up)
+                BringCursor(); // a click or a move from the trackpad must not land on another monitor
             switch (message.Action)
             {
                 case MouseActions.Move:
@@ -117,6 +123,13 @@ public sealed class MouseInjector
             Send(new MouseInput { Flags = Wheel, MouseData = vertical });
         if (horizontal != 0)
             Send(new MouseInput { Flags = HorizontalWheel, MouseData = horizontal });
+    }
+
+    private void BringCursor()
+    {
+        var (left, top, width, height) = _target;
+        if (GetCursorPos(out var p) && !Inside(p.X, p.Y))
+            SetCursorPos(left + width / 2, top + height / 2);
     }
 
     private bool Inside(int x, int y)
