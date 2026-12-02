@@ -33,6 +33,7 @@ import com.altrove.app.protocol.Pong
 import com.altrove.app.protocol.Start
 import com.altrove.app.protocol.Stats
 import com.altrove.app.protocol.Stop
+import com.altrove.app.protocol.TextInput
 import com.altrove.app.protocol.VideoPacket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -131,6 +132,29 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
         if (acceptsKeys) server?.send(key)
     }
 
+    // ---- The keyboard opens by itself when a tap lands in a text field on the PC (feature textInput) ----
+
+    /** The PC said whether the last tap put its focus in a text field; [serial] tells two equal answers apart. */
+    data class TextFocus(val active: Boolean, val serial: Long)
+
+    private val _textFocus = MutableStateFlow<TextFocus?>(null)
+    private val _autoKeyboard = MutableStateFlow(prefs.getBoolean("autoKeyboard", true))
+    private var textFocusSerial = 0L
+
+    /** The latest answer not yet acted on; the screen calls [textFocusHandled] once it opened or closed the keyboard. */
+    val textFocus: StateFlow<TextFocus?> = _textFocus
+    /** The user's choice: the keyboard opens by itself in the PC's text fields. */
+    val autoKeyboard: StateFlow<Boolean> = _autoKeyboard
+
+    fun setAutoKeyboard(on: Boolean) {
+        _autoKeyboard.value = on
+        prefs.edit().putBoolean("autoKeyboard", on).apply()
+    }
+
+    fun textFocusHandled() {
+        _textFocus.value = null
+    }
+
     // ---- Pairing: a PC types the PIN shown here once, then connects with its token ----
 
     /** A PC waiting for the PIN on this screen. */
@@ -189,7 +213,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
             codecs = listOf("h264"),
             maxWidth = maxStreamSize().first,
             maxHeight = maxStreamSize().second,
-            features = if (_requirePin.value) listOf(Features.PAIRING) else null,
+            features = listOfNotNull(Features.TEXT_INPUT, Features.PAIRING.takeIf { _requirePin.value }),
             audioCodecs = audioCodecs,
         )
         connection.send(Messages.encode(hello))
@@ -461,6 +485,9 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
                 updateMic()
                 adjustFpsForTv() // the PC connected, or answered, while the picture is on the TV
             }
+            is TextInput -> if (_autoKeyboard.value && acceptsKeys) {
+                _textFocus.value = TextFocus(message.active, ++textFocusSerial)
+            }
             is Bye -> connection.close()
             else -> Unit
         }
@@ -533,6 +560,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
         _applying.value = false
         _features.value = emptySet()
         _settings.value = null
+        _textFocus.value = null
         synchronized(lock) {
             decoder?.release()
             decoder = null

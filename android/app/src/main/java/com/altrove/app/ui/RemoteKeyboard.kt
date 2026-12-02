@@ -22,6 +22,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -136,7 +137,7 @@ class RemoteKeyboardView(
  * Alt that stay held for the next key, and the way out.
  */
 @Composable
-fun KeyboardBar(send: (Key) -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+fun KeyboardBar(send: (Key) -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier, showAgain: Int = 0) {
     var ctrl by remember { mutableStateOf(false) }
     var alt by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf<RemoteKeyboardView?>(null) }
@@ -155,6 +156,10 @@ fun KeyboardBar(send: (Key) -> Unit, onClose: () -> Unit, modifier: Modifier = M
 
     DisposableEffect(Unit) {
         onDispose { input?.hideKeyboard() }
+    }
+    // Each change of [showAgain] brings the on-screen keyboard back, if it was put away while the bar stayed.
+    LaunchedEffect(showAgain) {
+        if (showAgain > 0) input?.showKeyboard()
     }
 
     Row(

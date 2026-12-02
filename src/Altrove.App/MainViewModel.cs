@@ -679,6 +679,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             typeof(MainViewModel).Assembly.GetName().Version?.ToString(3), Features: features);
         var session = await SenderSession.ConnectAsync(ReceiverAddress.ToUri(receiver.Host, receiver.Port), self, _pairing, token);
         _session = session;
+        _textInputSent = false;
         _receiverName = receiver.Name = session.Receiver.Name is { Length: > 0 } name ? name : receiver.Name;
         session.AdaptBitrate = AdaptiveBitrate;
         session.StatsUpdated += OnStats;
@@ -798,16 +799,67 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void OnTouch(TouchMessage touch)
     {
-        if (AllowTouch)
-            _touch?.Inject(touch);
+        if (!AllowTouch)
+            return;
+        _touch?.Inject(touch);
+        // The last finger lifted: the tap may have put the focus in a text field.
+        if (touch.Pointers.Count > 0 && touch.Pointers.All(p => p.State == TouchStates.Up))
+            CheckTextFocus();
     }
 
     private void OnMouse(MouseMessage mouse)
     {
-        if (AllowTouch)
+        if (!AllowTouch)
+            return;
+        _touch?.KeepCursor(); // the trackpad moved the cursor on purpose: a touch just before must not pull it back
+        _mouse?.Inject(mouse);
+        if (mouse.Action is MouseActions.Click or MouseActions.Up && mouse.Button is null or MouseButtons.Left)
+            CheckTextFocus();
+    }
+
+    // ---- The receiver's keyboard opens by itself when a tap lands in a text field (feature textInput) ----
+
+    // Apps move the focus a moment after the click; slow ones get a second look.
+    private static readonly int[] TextFocusChecksMs = [250, 500];
+    private int _textFocusCheck;
+    private volatile bool _textInputSent;
+
+    private void CheckTextFocus()
+    {
+        if (_session is not { } session || _streamTarget is not { } target || !session.Receiver.Supports(Features.TextInput))
+            return;
+        var check = Interlocked.Increment(ref _textFocusCheck);
+        _ = Task.Run(async () =>
         {
-            _touch?.KeepCursor(); // the trackpad moved the cursor on purpose: a touch just before must not pull it back
-            _mouse?.Inject(mouse);
+            try
+            {
+                await CheckTextFocusAsync(session, target, check);
+            }
+            catch (ObjectDisposedException)
+            {
+                // The stream ended meanwhile.
+            }
+        });
+    }
+
+    private async Task CheckTextFocusAsync(SenderSession session, MonitorInfo target, int check)
+    {
+        foreach (var wait in TextFocusChecksMs)
+        {
+            await Task.Delay(wait);
+            if (check != Volatile.Read(ref _textFocusCheck)) // a newer tap took over
+                return;
+            if (TextFocusProbe.IsTextFieldFocused(target))
+            {
+                _textInputSent = true;
+                session.SendTextInput(true);
+                return;
+            }
+        }
+        if (_textInputSent && check == Volatile.Read(ref _textFocusCheck))
+        {
+            _textInputSent = false;
+            session.SendTextInput(false);
         }
     }
 

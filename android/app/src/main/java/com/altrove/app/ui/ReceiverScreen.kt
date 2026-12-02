@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -244,6 +245,25 @@ private fun StatusRow(color: Color, text: String) {
 private fun VideoScreen(receiver: ReceiverController, state: ReceiverState.Streaming) {
     var panelOpen by remember { mutableStateOf(false) }
     var keyboardOpen by remember { mutableStateOf(false) }
+    // Opened by a tap in a text field on the PC, not by the user: a tap elsewhere closes it again.
+    var keyboardAuto by remember { mutableStateOf(false) }
+    var showKeyboardAgain by remember { mutableIntStateOf(0) }
+    val textFocus by receiver.textFocus.collectAsState()
+    LaunchedEffect(textFocus) {
+        val focus = textFocus ?: return@LaunchedEffect
+        receiver.textFocusHandled()
+        when {
+            focus.active && !keyboardOpen -> {
+                keyboardOpen = true
+                keyboardAuto = true
+            }
+            focus.active -> showKeyboardAgain++ // the bar is there, but the keyboard may have been put away
+            keyboardAuto -> {
+                keyboardOpen = false
+                keyboardAuto = false
+            }
+        }
+    }
     val firstFocus = remember { FocusRequester() }
     // Back (or the remote's back key) opens and closes the panel instead of leaving the app; it closes the keyboard bar first.
     BackHandler {
@@ -349,13 +369,17 @@ private fun VideoScreen(receiver: ReceiverController, state: ReceiverState.Strea
                     onKeyboard = {
                         panelOpen = false
                         keyboardOpen = true
+                        keyboardAuto = false
                     },
                 ) { panelOpen = false }
             }
         }
     }
     if (keyboardOpen) {
-        KeyboardBar(send = receiver::sendKey, onClose = { keyboardOpen = false })
+        KeyboardBar(send = receiver::sendKey, showAgain = showKeyboardAgain, onClose = {
+            keyboardOpen = false
+            keyboardAuto = false
+        })
     }
     }
 }

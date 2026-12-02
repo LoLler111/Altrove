@@ -93,6 +93,27 @@ public class SenderSessionTests
     }
 
     [Fact]
+    public async Task Text_input_goes_only_to_receivers_that_announce_it()
+    {
+        var settings = new SettingsMessage(StreamModes.Extend, null, 0, 60, 8000, new SettingsChoices([StreamModes.Extend], [], [0], [60], [8000]));
+        foreach (var announces in new[] { false, true })
+        {
+            await using var receiver = await FakeReceiver.StartAsync(features: announces ? [Features.TextInput] : null);
+            await using var session = await SenderSession.ConnectAsync(receiver.Uri, Sender, CancellationToken.None);
+            await session.StartAsync(new FakeSource(), new EncoderSettings(1920, 1200, 60, 8000), StreamModes.Extend, CancellationToken.None);
+            Assert.IsType<HelloMessage>(await receiver.NextControlAsync());
+            Assert.IsType<StartMessage>(await receiver.NextControlAsync(skipPings: true));
+            session.SendTextInput(true);
+            session.SendSettings(settings);
+            var next = await receiver.NextControlAsync(skipPings: true);
+            if (announces)
+                Assert.True(Assert.IsType<TextInputMessage>(next).Active);
+            else
+                Assert.IsType<SettingsMessage>(next);
+        }
+    }
+
+    [Fact]
     public async Task Receiver_with_another_protocol_is_refused()
     {
         await using var receiver = await FakeReceiver.StartAsync(protocol: 99);
@@ -279,26 +300,27 @@ public class SenderSessionTests
         public Uri Uri { get; }
 
         /// <summary>With <paramref name="pin"/> it wants pairing: <paramref name="knownToken"/> opens at once, the PIN gives "new-token".</summary>
-        public static Task<FakeReceiver> StartAsync(int protocol = AltroveProtocol.Version, string? pin = null, string? knownToken = null)
+        public static Task<FakeReceiver> StartAsync(int protocol = AltroveProtocol.Version, string? pin = null, string? knownToken = null,
+            IReadOnlyList<string>? features = null)
         {
             var port = FreePort();
             var listener = new HttpListener();
             listener.Prefixes.Add($"http://localhost:{port}/");
             listener.Start();
             var receiver = new FakeReceiver(listener, port);
-            _ = Task.Run(() => receiver.AcceptAsync(protocol, pin, knownToken));
+            _ = Task.Run(() => receiver.AcceptAsync(protocol, pin, knownToken, features));
             return Task.FromResult(receiver);
         }
 
         public bool AnswersPings { get; set; } = true;
 
-        private async Task AcceptAsync(int protocol, string? pin, string? knownToken)
+        private async Task AcceptAsync(int protocol, string? pin, string? knownToken, IReadOnlyList<string>? features)
         {
             var context = await _listener.GetContextAsync();
             var ws = (await context.AcceptWebSocketAsync(null)).WebSocket;
             _socket.SetResult(ws);
             var hello = new HelloMessage(protocol, Roles.Receiver, "tab", "Tab A", "0.1.0", new DisplayInfo(1920, 1200, 60), ["h264"], 1920, 1080,
-                pin is null ? null : [Features.Pairing]);
+                pin is null ? features : [Features.Pairing, .. features ?? []]);
             await ws.SendAsync(Encoding.UTF8.GetBytes(hello.ToJson()), WebSocketMessageType.Text, true, CancellationToken.None);
             async Task Reply(ControlMessage message) =>
                 await ws.SendAsync(Encoding.UTF8.GetBytes(message.ToJson()), WebSocketMessageType.Text, true, CancellationToken.None);

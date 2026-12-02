@@ -66,6 +66,7 @@ fun SettingsPanel(
     val stats by receiver.stats.collectAsState()
     val tvName by receiver.tvName.collectAsState()
     val useTv by receiver.useTv.collectAsState()
+    val autoKeyboard by receiver.autoKeyboard.collectAsState()
     val context = LocalContext.current
 
     Column(
@@ -200,6 +201,8 @@ fun SettingsPanel(
                 Text("Scrivi sul PC con la tastiera")
             }
             Note("Scrive nella finestra attiva del PC. La barra sopra la tastiera ha Esc, Tab, Ctrl, Alt, Win e le frecce.")
+            Note("Quando tocchi un campo di testo sul PC:", AltroveColors.Text)
+            Chips(listOf(true, false), autoKeyboard, true, { if (it) "Apri la tastiera" else "Non fare niente" }, receiver::setAutoKeyboard)
         }
 
         Spacer(Modifier.height(12.dp))

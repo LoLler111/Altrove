@@ -85,6 +85,7 @@ Nel proprio `hello` ciascun lato può elencare le funzioni facoltative che gesti
 | `pairing` | ricevitore | prima di tutto il resto il trasmettitore deve abbinarsi (`pair` → `paired`, vedi sotto) (dalla 0.5) |
 | `pairing` | trasmettitore | sa abbinarsi; un ricevitore che chiede l'abbinamento chiude con `bye` `update` chi non lo annuncia (dalla 0.5) |
 | `keyboard` | trasmettitore | accetta i messaggi `key`: il ricevitore scrive sul PC (dalla 0.5) |
+| `textInput` | ricevitore | accetta i messaggi `textInput`: apre la sua tastiera quando un tocco sul PC finisce in un campo di testo (dalla 0.6) |
 
 Un messaggio facoltativo si manda solo se l'altro lato ha annunciato la funzione. Chi non manda
 `features` (le versioni 0.1) non ne gestisce nessuna. Le funzioni nuove non cambiano `protocol`.
@@ -230,6 +231,15 @@ La tastiera del ricevitore sul PC, nella finestra che ha il fuoco.
 
 Il ricevitore Android manda le parole della tastiera sullo schermo man mano: quando la tastiera corregge una parola,
 manda tanti `backspace` quanti i caratteri cambiati e poi il resto nuovo.
+
+### `textInput` — trasmettitore → ricevitore (funzione `textInput` del ricevitore, dalla 0.6)
+```json
+{ "type": "textInput", "active": true }
+```
+Dopo un tocco o un clic del trackpad arrivati dal ricevitore, il trasmettitore guarda che cosa ha preso il fuoco sullo
+schermo trasmesso. `active: true`: un campo dove si scrive (il ricevitore apre la sua tastiera, o la rimostra se è già
+aperta). `active: false`: altro, e arriva solo dopo un `true`; il ricevitore chiude la tastiera se l'aveva aperta da sé.
+Il trasmettitore Windows lo chiede a UI Automation: un campo di testo non di sola lettura, una cella, un documento modificabile.
 
 ### `audioStart` / `audioStop` — trasmettitore → ricevitore (funzione `audio`, dalla 0.4)
 ```json

@@ -94,6 +94,9 @@ object Features {
 
     /** The sender accepts [Key] messages: this device types on the PC. */
     const val KEYBOARD = "keyboard"
+
+    /** This receiver accepts [TextInput]: it opens its keyboard when a touch on the PC lands in a text field. */
+    const val TEXT_INPUT = "textInput"
 }
 
 object ByeReasons {
@@ -156,6 +159,11 @@ object KeyModifiers {
 @Serializable
 @SerialName("key")
 data class Key(val text: String? = null, val key: String? = null, val modifiers: List<String>? = null) : ControlMessage()
+
+/** After a touch or a trackpad click from here: [active] when it put the PC's focus in a text field, false when not. */
+@Serializable
+@SerialName("textInput")
+data class TextInput(val active: Boolean) : ControlMessage()
 
 object TouchStates {
     const val DOWN = "down"
@@ -270,7 +278,7 @@ object MouseButtons {
 data class Mouse(val action: String, val dx: Double? = null, val dy: Double? = null, val button: String? = null) : ControlMessage()
 
 object Messages {
-    private val known = setOf("hello", "start", "stop", "keyframe", "ping", "pong", "stats", "bye", "settings", "configure", "touch", "mouse", "audioStart", "audioStop", "micStart", "micStop", "pair", "pinRequired", "paired", "key")
+    private val known = setOf("hello", "start", "stop", "keyframe", "ping", "pong", "stats", "bye", "settings", "configure", "touch", "mouse", "audioStart", "audioStop", "micStart", "micStop", "pair", "pinRequired", "paired", "key", "textInput")
 
     val json = Json {
         classDiscriminator = "type"

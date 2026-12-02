@@ -36,6 +36,7 @@ public sealed record DisplayInfo(int Width, int Height, double RefreshRate);
 [JsonDerivedType(typeof(PinRequiredMessage), "pinRequired")]
 [JsonDerivedType(typeof(PairedMessage), "paired")]
 [JsonDerivedType(typeof(KeyMessage), "key")]
+[JsonDerivedType(typeof(TextInputMessage), "textInput")]
 public abstract record ControlMessage
 {
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
@@ -62,7 +63,7 @@ public abstract record ControlMessage
     }
 
     private static readonly HashSet<string> KnownTypes =
-        ["hello", "start", "stop", "keyframe", "ping", "pong", "stats", "bye", "settings", "configure", "touch", "mouse", "audioStart", "audioStop", "micStart", "micStop", "pair", "pinRequired", "paired", "key"];
+        ["hello", "start", "stop", "keyframe", "ping", "pong", "stats", "bye", "settings", "configure", "touch", "mouse", "audioStart", "audioStop", "micStart", "micStop", "pair", "pinRequired", "paired", "key", "textInput"];
 }
 
 public static class Roles
@@ -103,6 +104,9 @@ public static class Features
 
     /// <summary>The sender accepts key messages: the receiver types on the PC.</summary>
     public const string Keyboard = "keyboard";
+
+    /// <summary>The receiver accepts textInput: it opens its keyboard when a touch on the PC lands in a text field.</summary>
+    public const string TextInput = "textInput";
 }
 
 public static class TouchStates
@@ -286,3 +290,9 @@ public static class KeyModifiers
 /// (a <see cref="KeyNames"/> name, a letter or a digit) pressed while the <c>Modifiers</c> are held.
 /// </summary>
 public sealed record KeyMessage(string? Text = null, string? Key = null, IReadOnlyList<string>? Modifiers = null) : ControlMessage;
+
+/// <summary>
+/// Sender → receiver (feature <see cref="Features.TextInput"/>), after a touch or a trackpad click from the receiver:
+/// <c>Active</c> when it put the focus in a text field (the receiver opens its keyboard), false when it did not.
+/// </summary>
+public sealed record TextInputMessage(bool Active) : ControlMessage;

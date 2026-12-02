@@ -244,4 +244,14 @@ public class ProtocolTests
         Assert.Equal(KeyNames.Backspace, Assert.IsType<KeyMessage>(ControlMessage.Parse("{\"type\":\"key\",\"key\":\"backspace\"}")).Key);
         Assert.Equal("{\"type\":\"key\",\"key\":\"pageUp\"}", new KeyMessage(Key: KeyNames.PageUp).ToJson());
     }
+
+    [Fact]
+    public void Text_input_matches_the_android_side()
+    {
+        Assert.Equal("{\"type\":\"textInput\",\"active\":true}", new TextInputMessage(true).ToJson());
+        Assert.Equal(new TextInputMessage(false), ControlMessage.Parse("{\"type\":\"textInput\",\"active\":false}"));
+        var hello = Assert.IsType<HelloMessage>(ControlMessage.Parse(
+            "{\"type\":\"hello\",\"protocol\":1,\"role\":\"receiver\",\"id\":\"tab\",\"name\":\"Tab A\",\"features\":[\"textInput\"]}"));
+        Assert.True(hello.Supports(Features.TextInput));
+    }
 }

@@ -188,4 +188,12 @@ class ProtocolTest {
         assertEquals("""{"type":"key","key":"backspace"}""", Messages.encode(com.altrove.app.protocol.Key(key = "backspace")))
         assertEquals(com.altrove.app.protocol.Key(key = "pageUp"), Messages.parse("""{"type":"key","key":"pageUp"}"""))
     }
+
+    @Test
+    fun text_input_matches_the_windows_side() {
+        assertEquals(com.altrove.app.protocol.TextInput(true), Messages.parse("""{"type":"textInput","active":true}"""))
+        assertEquals("""{"type":"textInput","active":false}""", Messages.encode(com.altrove.app.protocol.TextInput(false)))
+        val hello = Messages.encode(Hello(1, "receiver", "tab", "Tab A", features = listOf(Features.TEXT_INPUT)))
+        assertTrue(hello, hello.contains(""""features":["textInput"]"""))
+    }
 }

@@ -342,6 +342,13 @@ public sealed class SenderSession : IAsyncDisposable
     /// <summary>Tells the receiver what is streaming and what it may change (feature <see cref="Features.Configure"/>).</summary>
     public void SendSettings(SettingsMessage settings) => EnqueueControl(settings);
 
+    /// <summary>Whether the receiver's last touch put the focus in a text field (feature <see cref="Features.TextInput"/>).</summary>
+    public void SendTextInput(bool active)
+    {
+        if (Receiver.Supports(Features.TextInput))
+            EnqueueControl(new TextInputMessage(active));
+    }
+
     private void OnSourceFailed(Exception error) => _ = CloseAsync($"Errore nella cattura dello schermo: {error.Message}", ByeReasons.Error);
 
     private void OnFrame(EncodedFrame frame)
