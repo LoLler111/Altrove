@@ -140,6 +140,9 @@ fun SettingsPanel(
                 Dropdown(resolutions, inUse, enabled, { resolutionLabel(it, current.mode) }) {
                     receiver.configure(Configure(maxHeight = it.maxHeight, shape = it.shape))
                 }
+                if (current.mode == StreamModes.MIRROR && inUse?.shape == ResolutionShapes.RECEIVER) {
+                    Note("Lo schermo del PC è stirato fino a riempire questo: niente bande nere, ma un po' deformato.")
+                }
             } else {
                 // A 0.2 PC: its own short list.
                 Chips(current.choices.maxHeights, current.maxHeight, enabled, { if (it == 0) "Automatica" else "${it}p" }) {
@@ -289,7 +292,7 @@ private fun modeLabel(mode: String) = when (mode) {
 internal fun resolutionLabel(choice: ResolutionChoice, mode: String): String {
     val size = "${choice.width}×${choice.height}"
     val shape = when {
-        mode == StreamModes.MIRROR && choice.shape == ResolutionShapes.RECEIVER -> " · a tutto schermo (stirata)"
+        mode == StreamModes.MIRROR && choice.shape == ResolutionShapes.RECEIVER -> " · a tutto schermo"
         mode == StreamModes.EXTEND && choice.shape == ResolutionShapes.STANDARD -> " · 16:9"
         else -> ""
     }

@@ -161,7 +161,7 @@ class ProtocolTest {
         ) as StreamSettings
         assertEquals(ResolutionShapes.RECEIVER, settings.shape)
         assertEquals(ResolutionChoice(1080, 1728, 1080, false, ResolutionShapes.RECEIVER), settings.choices.resolutions!![1])
-        assertEquals("1728×1080 · a tutto schermo (stirata)", resolutionLabel(settings.choices.resolutions!![1], settings.mode))
+        assertEquals("1728×1080 · a tutto schermo", resolutionLabel(settings.choices.resolutions!![1], settings.mode))
         assertEquals("1920×1080 (Consigliata)", resolutionLabel(settings.choices.resolutions!![0], settings.mode))
         assertEquals("""{"type":"configure","maxHeight":1080,"shape":"standard"}""", Messages.encode(Configure(maxHeight = 1080, shape = ResolutionShapes.STANDARD)))
         val hello = Messages.encode(Hello(1, "receiver", "tab", "Tab A", features = listOf(Features.SHAPES)))
