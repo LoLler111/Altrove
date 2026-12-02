@@ -805,7 +805,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void OnMouse(MouseMessage mouse)
     {
         if (AllowTouch)
+        {
+            _touch?.KeepCursor(); // the trackpad moved the cursor on purpose: a touch just before must not pull it back
             _mouse?.Inject(mouse);
+        }
     }
 
     private void OnKey(KeyMessage key)

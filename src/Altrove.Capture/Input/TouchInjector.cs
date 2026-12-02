@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using Altrove.Core.Input;
 using Altrove.Core.Protocol;
 
 namespace Altrove.Capture.Input;
@@ -9,6 +10,8 @@ namespace Altrove.Capture.Input;
 /// device (Windows 10 1809 and later). Works on PCs without a touch screen. Windows does not let a
 /// normal app inject into elevated windows or the secure desktop (UAC prompts, the lock screen): those
 /// touches are lost, and <see cref="Failures"/> counts them.
+/// Windows moves its only cursor to each touch: once the fingers are up, a cursor that was on another monitor
+/// goes back there (<see cref="CursorReturn"/>), so touching the tablet does not take the mouse away.
 /// </summary>
 public sealed class TouchInjector : IDisposable
 {
@@ -21,6 +24,8 @@ public sealed class TouchInjector : IDisposable
     private readonly Dictionary<int, uint> _contacts = []; // receiver's pointer id -> Windows contact id
     private readonly Dictionary<uint, PointerTypeInfo> _held = []; // contacts down, as last injected
     private readonly Timer _keepAlive;
+    private readonly CursorReturn _cursor = new();
+    private readonly Timer _cursorTimer;
     private IntPtr _device;
     private (int Left, int Top, int Width, int Height) _target;
     private long _lastInjection;
@@ -32,6 +37,7 @@ public sealed class TouchInjector : IDisposable
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows non permette di simulare il tocco.");
         _target = (target.Left, target.Top, target.Width, target.Height);
         _keepAlive = new Timer(_ => KeepAlive(), null, KeepAliveInterval, KeepAliveInterval);
+        _cursorTimer = new Timer(_ => ReturnCursor());
     }
 
     /// <summary>Top-left corner of the virtual screen, where synthetic pointer coordinates start.</summary>
@@ -62,6 +68,7 @@ public sealed class TouchInjector : IDisposable
                 return;
             }
 
+            var firstDown = _held.Count == 0;
             var frame = new List<PointerTypeInfo>();
             var seen = new HashSet<int>();
             foreach (var pointer in message.Pointers)
@@ -108,6 +115,8 @@ public sealed class TouchInjector : IDisposable
 
             if (frame.Count == 0)
                 return;
+            if (firstDown && frame.Any(f => (f.TouchInfo.PointerInfo.PointerFlags & PointerFlagDown) != 0))
+                SaveCursor();
             Send(frame);
 
             foreach (var info in frame)
@@ -122,7 +131,48 @@ public sealed class TouchInjector : IDisposable
                 else
                     _held[contact] = WithFlags(info, PointerFlagUpdate | PointerFlagInRange | PointerFlagInContact);
             }
+            if (_held.Count == 0)
+                FingersLifted();
         }
+    }
+
+    /// <summary>The cursor was moved on purpose (the receiver's trackpad): the next return is off.</summary>
+    public void KeepCursor()
+    {
+        lock (_lock)
+            _cursor.Forget();
+    }
+
+    // ---- Putting the cursor back after a touch ----
+
+    private void SaveCursor()
+    {
+        _cursorTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        if (GetCursorPos(out var p))
+            _cursor.FirstFingerDown(p.X, p.Y, OnTarget(p));
+    }
+
+    private void FingersLifted()
+    {
+        _cursor.LastFingerUp();
+        // Wait as long as a double click may take: a double tap must not see the cursor leave between its taps.
+        if (_cursor.Pending)
+            _cursorTimer.Change(GetDoubleClickTime() + 50, Timeout.Infinite);
+    }
+
+    private void ReturnCursor()
+    {
+        lock (_lock)
+        {
+            if (_device != IntPtr.Zero && GetCursorPos(out var p) && _cursor.Due(OnTarget(p)) is { } home)
+                SetCursorPos(home.X, home.Y);
+        }
+    }
+
+    private bool OnTarget(Point p)
+    {
+        var (left, top, width, height) = _target;
+        return p.X >= left && p.X < left + width && p.Y >= top && p.Y < top + height;
     }
 
     private void KeepAlive()
@@ -143,6 +193,7 @@ public sealed class TouchInjector : IDisposable
             Send(_held.Values.Select(info => WithFlags(info, PointerFlagUp | PointerFlagCanceled)).ToList());
         _held.Clear();
         _contacts.Clear();
+        FingersLifted();
     }
 
     private uint? FreeContact()
@@ -198,9 +249,13 @@ public sealed class TouchInjector : IDisposable
             if (_device == IntPtr.Zero)
                 return;
             CancelAll();
+            // The stream is over: a cursor still waiting to go back goes now.
+            if (GetCursorPos(out var p) && _cursor.Due(OnTarget(p)) is { } home)
+                SetCursorPos(home.X, home.Y);
             DestroySyntheticPointerDevice(_device);
             _device = IntPtr.Zero;
         }
+        _cursorTimer.Dispose(); // after CancelAll, which may set it
     }
 
     // ---- user32 synthetic pointer API ----
@@ -287,4 +342,15 @@ public sealed class TouchInjector : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out Point point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
 }

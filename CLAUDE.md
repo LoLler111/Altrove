@@ -29,6 +29,9 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 - Funzioni facoltative del protocollo (`features` nell'hello): `touch` (`Capture/Input/TouchInjector`, device di
   tocco sintetico di Windows, ripete da sé la posizione di un dito fermo) e `configure` (il ricevitore cambia le
   impostazioni: `MainViewModel.ConfigureAsync` → `StartStreamAsync` → `SenderSession.SwitchSourceAsync`, stessa connessione).
+- Windows ha un solo cursore e lo sposta su ogni tocco: `TouchInjector` lo rimette dov'era (logica in `Core/Input/CursorReturn`,
+  testata) un doppio clic dopo l'ultimo dito, solo se prima era su un altro monitor e ci è rimasto sopra il monitor toccato
+  (non se nel frattempo l'ha spostato il mouse o il trackpad del ricevitore). Va verificato sul fisso.
 - `ScreenVideoSource`: il fotogramma in conversione e lo smontaggio sono esclusivi (`_frameLock`).
 - Bitrate adattivo: `Core/Streaming/AdaptiveBitrate` (logica pura, testata) decide ogni secondo nel ciclo dei ping di
   `SenderSession` (coda piena o RTT molto sopra il minimo → giù di un terzo; 5 s buoni → su); `H264Encoder.SetBitrate`
