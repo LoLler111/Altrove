@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Altrove.Core.Streaming;
+using Altrove.Core.Video;
 using Vortice.Direct3D11;
 
 namespace Altrove.Capture;
@@ -33,9 +34,7 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
     private ScreenCapture? _capture;
     private INv12Converter? _converter;
     private H264Encoder? _encoder;
-    private long _minimumTicks;
-    // Far in the past, but not so far that "now - last" overflows.
-    private long _lastAccepted = long.MinValue / 2;
+    private FramePacer? _pacer;
     private volatile bool _disposed;
     private int _recovering;
     private int _recoveries;
@@ -88,11 +87,12 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
             encoder.Failed += error => OnFailure(error, encoder, null);
             encoder.Start();
 
-            // Accept frames a little faster than the target rate so jitter does not halve it.
-            _minimumTicks = (long)(Stopwatch.Frequency / (double)settings.Fps * 0.75);
+            // Windows delivers frames on the monitor's vsync (90, 120, 144 Hz…): it is asked for more than the
+            // target and the pacer keeps the right share. A minimum interval of exactly 1/fps gave 40 fps on 120 Hz.
+            _pacer = new FramePacer(settings.Fps, Stopwatch.Frequency);
             _stallFrames = Math.Max(30, settings.Fps * 2);
             _capture = new ScreenCapture(device, _monitor);
-            _capture.SetMinimumInterval(TimeSpan.FromSeconds(1.0 / settings.Fps));
+            _capture.SetMinimumInterval(FramePacer.CaptureInterval(settings.Fps));
             _capture.FrameArrived += OnFrame;
             _capture.Start();
         }
@@ -140,12 +140,11 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
         Interlocked.Increment(ref _captured);
         lock (_frameLock)
         {
-            if (_disposed || _converter is not { } converter || _encoder is not { } encoder)
+            if (_disposed || _converter is not { } converter || _encoder is not { } encoder || _pacer is not { } pacer)
                 return;
             var now = _clock.ElapsedTicks;
-            if (now - _lastAccepted < _minimumTicks)
+            if (!pacer.ShouldAccept(now))
                 return;
-            _lastAccepted = now;
             Interlocked.Increment(ref _submitted);
             Nv12Frame frame;
             try

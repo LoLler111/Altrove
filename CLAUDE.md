@@ -10,6 +10,9 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 - Pipeline Windows: `ScreenCapture` (WGC, frame BGRA) → `INv12Converter` (video processor GPU, oppure CPU) →
   `H264Encoder` (MFT hardware asincrono con texture D3D11, oppure MFT software sincrono da memoria) →
   `SenderSession` (coda con scarto fino al prossimo IDR quando la rete rallenta).
+- Cadenza: Windows consegna i fotogrammi al ritmo del monitor (90/120/144 Hz). `Core/Video/FramePacer` (testato) tiene una
+  griglia fissa a 1/fps con tolleranza di un quarto di periodo, e a WGC si chiede un intervallo minimo di 0,45/fps.
+  Con un intervallo di esattamente 1/60 s un portatile a 120 Hz saltava un vsync ogni tanto e usciva a ~40 fps.
 - Estendi: `VirtualDisplay/` comanda il Virtual Display Driver (`third_party/`, file firmati: non modificarli,
   sono binari in git). Il driver non scende sotto 1 monitor: il monitor non si elimina, si stacca dal desktop
   (`DisplaySettings.Detach`). `RELOAD_DRIVER` rilegge `vdd_settings.xml` al volo; la pipe accetta comandi ma non risponde.
