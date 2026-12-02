@@ -81,7 +81,8 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 - Windows: Velopack (`Program.Main` → `VelopackApp.Build().Run()`, `UpdateService`). Si aggiorna solo se installato
   con Setup.exe o dallo zip Portable. Prova locale: `ALTROVE_UPDATE_SOURCE=<cartella di artifacts\releases>`.
 - Android: pacchetto `com.altrove.app` (definitivo). `update/UpdateController` legge `releases/latest` di GitHub,
-  scarica l'APK e apre l'installer. Chiave in `~/.altrove` (o variabili `ALTROVE_KEYSTORE*` in CI): senza, l'APK di
+  scarica l'APK e apre l'installer. All'avvio controlla da solo; «Controlla aggiornamenti» (`ui/UpdateBanner.kt` → `UpdateSection`,
+  nel pannello e nella schermata d'attesa) controlla subito e, se l'installazione fallisce, apre l'APK nel browser. Chiave in `~/.altrove` (o variabili `ALTROVE_KEYSTORE*` in CI): senza, l'APK di
   release esce firmato debug e non aggiorna quello pubblicato. Prova locale: build debug con
   `-PupdateUrl=http://10.0.2.2:8765/latest.json` (HTTP in chiaro permesso solo in `src/debug`).
 

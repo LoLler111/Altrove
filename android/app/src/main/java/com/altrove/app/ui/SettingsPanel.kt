@@ -45,6 +45,7 @@ import com.altrove.app.protocol.StreamModes
 import com.altrove.app.receiver.InputMode
 import com.altrove.app.receiver.ReceiverController
 import com.altrove.app.receiver.ReceiverState
+import com.altrove.app.update.UpdateController
 
 /**
  * The panel over the video: what is streaming, and the PC's choices (mode, screen, resolution, fluidity,
@@ -56,6 +57,7 @@ fun SettingsPanel(
     receiver: ReceiverController,
     state: ReceiverState.Streaming,
     firstFocus: FocusRequester,
+    updates: UpdateController,
     onKeyboard: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -204,6 +206,9 @@ fun SettingsPanel(
             Note("Quando tocchi un campo di testo sul PC:", AltroveColors.Text)
             Chips(listOf(true, false), autoKeyboard, true, { if (it) "Apri la tastiera" else "Non fare niente" }, receiver::setAutoKeyboard)
         }
+
+        Section("VERSIONE")
+        UpdateSection(updates)
 
         Spacer(Modifier.height(12.dp))
         OutlinedButton(

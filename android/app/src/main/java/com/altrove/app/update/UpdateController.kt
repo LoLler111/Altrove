@@ -18,6 +18,10 @@ import java.io.IOException
 
 sealed interface UpdateState {
     data object None : UpdateState
+    /** Asked from the menu: looking for a newer release. */
+    data object Checking : UpdateState
+    /** Asked from the menu: this is already the latest release. */
+    data object UpToDate : UpdateState
     data class Available(val version: String) : UpdateState
     data class Downloading(val version: String, val progress: Float) : UpdateState
     /** Downloaded; Android's installer still needs this app's permission to install apps. */
@@ -27,8 +31,8 @@ sealed interface UpdateState {
 }
 
 /**
- * The in-app update: looks for a newer GitHub release when the app starts, downloads it on request
- * and hands it to Android's package installer (which always asks the user to confirm).
+ * The in-app update: looks for a newer GitHub release when the app starts (and when the menu asks), downloads it
+ * on request and hands it to Android's package installer (which always asks the user to confirm).
  */
 class UpdateController(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -47,10 +51,41 @@ class UpdateController(private val context: Context) {
             try {
                 val found = updater.findUpdate(BuildConfig.VERSION_NAME) ?: return@launch
                 release = found
-                _state.value = UpdateState.Available(found.version)
+                if (_state.value is UpdateState.None) _state.value = UpdateState.Available(found.version)
             } catch (_: IOException) {
             } catch (_: kotlinx.serialization.SerializationException) {
             }
+        }
+    }
+
+    /** The menu's «Controlla aggiornamenti»: says what it found, also when there is nothing new or GitHub fails. */
+    fun checkNow() {
+        when (_state.value) {
+            is UpdateState.Checking, is UpdateState.Downloading -> return
+            else -> Unit
+        }
+        checked = true
+        _state.value = UpdateState.Checking
+        scope.launch {
+            _state.value = try {
+                val found = updater.findUpdate(BuildConfig.VERSION_NAME)
+                release = found
+                if (found == null) UpdateState.UpToDate else UpdateState.Available(found.version)
+            } catch (e: IOException) {
+                UpdateState.Failed("Controllo non riuscito: ${e.message ?: "nessuna risposta da GitHub"}")
+            } catch (_: kotlinx.serialization.SerializationException) {
+                UpdateState.Failed("Controllo non riuscito: risposta di GitHub non valida.")
+            }
+        }
+    }
+
+    /** The other way: the APK (or the release page) in the browser, which downloads it and offers to install it. */
+    fun openInBrowser() {
+        val url = release?.apkUrl ?: RELEASES_PAGE
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            _state.value = UpdateState.Failed("Nessun browser per aprire $url")
         }
     }
 
@@ -100,4 +135,8 @@ class UpdateController(private val context: Context) {
 
     /** Where the APK goes; must match res/xml/update_paths.xml. */
     private fun updatesFolder() = File(context.cacheDir, "updates")
+
+    private companion object {
+        const val RELEASES_PAGE = "https://github.com/LoLler111/Altrove/releases/latest"
+    }
 }

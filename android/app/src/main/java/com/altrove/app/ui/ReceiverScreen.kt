@@ -66,7 +66,7 @@ fun ReceiverScreen(receiver: ReceiverController, updates: UpdateController) {
     val pin by receiver.pinRequest.collectAsState()
     Box(Modifier.fillMaxSize()) {
         when (val s = state) {
-            is ReceiverState.Streaming -> VideoScreen(receiver, s)
+            is ReceiverState.Streaming -> VideoScreen(receiver, s, updates)
             else -> WaitingScreen(receiver, s, updates)
         }
         // Over everything, also over a stream: another PC asking to connect.
@@ -186,6 +186,8 @@ private fun WaitingScreen(receiver: ReceiverController, state: ReceiverState, up
                 }
             }
             PairingSettings(receiver)
+            Spacer(Modifier.height(8.dp))
+            UpdateSection(updates, Modifier.widthIn(max = 360.dp))
         }
     }
 }
@@ -242,7 +244,7 @@ private fun StatusRow(color: Color, text: String) {
 
 @SuppressLint("ClickableViewAccessibility")
 @Composable
-private fun VideoScreen(receiver: ReceiverController, state: ReceiverState.Streaming) {
+private fun VideoScreen(receiver: ReceiverController, state: ReceiverState.Streaming, updates: UpdateController) {
     var panelOpen by remember { mutableStateOf(false) }
     var keyboardOpen by remember { mutableStateOf(false) }
     // Opened by a tap in a text field on the PC, not by the user: a tap elsewhere closes it again.
@@ -365,7 +367,7 @@ private fun VideoScreen(receiver: ReceiverController, state: ReceiverState.Strea
             )
             Box(Modifier.align(Alignment.CenterEnd)) {
                 SettingsPanel(
-                    receiver, state, firstFocus,
+                    receiver, state, firstFocus, updates,
                     onKeyboard = {
                         panelOpen = false
                         keyboardOpen = true
