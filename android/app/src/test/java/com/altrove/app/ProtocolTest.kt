@@ -15,6 +15,7 @@ import com.altrove.app.protocol.MicStop
 import com.altrove.app.protocol.Mouse
 import com.altrove.app.protocol.ResolutionChoice
 import com.altrove.app.protocol.Ping
+import com.altrove.app.protocol.Pong
 import com.altrove.app.protocol.Start
 import com.altrove.app.protocol.ScreenChoice
 import com.altrove.app.protocol.Stats
@@ -42,6 +43,17 @@ class ProtocolTest {
         assertEquals(Start("h264", 1280, 720, 60, "mirror"), start)
         assertEquals(Ping(42), Messages.parse("""{"t":42,"type":"ping"}"""))
         assertEquals(Keyframe, Messages.parse("""{"type":"keyframe"}"""))
+    }
+
+    @Test
+    fun latency_fields_match_the_windows_side() {
+        // The same messages as ProtocolTests.Latency_fields_match_the_android_side on the PC.
+        assertEquals(Pong(42, 123456789012), Messages.parse("""{"type":"pong","t":42,"now":123456789012}"""))
+        assertEquals(Pong(42), Messages.parse("""{"type":"pong","t":42}"""))
+        assertEquals(
+            """{"type":"stats","fps":60.0,"decodeMs":4.0,"dropped":0,"latencyMs":28.5,"receiverMs":9.0}""",
+            Messages.encode(Stats(60.0, 4.0, 0, 28.5, 9.0)),
+        )
     }
 
     @Test

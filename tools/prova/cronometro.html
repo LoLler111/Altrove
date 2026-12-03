@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Altrove – cronometro per la latenza</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
+               font-family: Consolas, "Cascadia Mono", monospace; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4vh; }
+  #ms { font-size: 22vw; font-weight: bold; letter-spacing: -0.02em; line-height: 1; }
+  #frame { font-size: 5vw; color: #8cf; }
+  #bar { position: absolute; left: 0; right: 0; bottom: 0; height: 6vh; }
+  #bar div { position: absolute; top: 0; bottom: 0; width: 2vw; background: #fc0; }
+  #help { position: absolute; top: 2vh; left: 2vw; right: 2vw; font-family: Segoe UI, sans-serif;
+          font-size: 1.6vw; color: #aaa; text-align: center; }
+</style>
+</head>
+<body>
+<!--
+  Latency test: this page on the PC screen being streamed (Duplica), the tablet beside it, one photo of both.
+  The PC shows the time now, the tablet the time its picture was captured: the difference is the whole latency,
+  glass to glass, display included. The counter goes up by one per screen refresh, to tell which frame each is.
+-->
+<div id="help">Altrove in Duplica su questo schermo · tablet accanto · F11 per il pieno schermo ·
+  una foto con il telefono che prenda tutti e due: la differenza fra i numeri è la latenza (ms).
+  Ripeti 5–10 volte e fai la media.</div>
+<div id="ms">0000</div>
+<div id="frame">fotogramma 0</div>
+<div id="bar"><div></div></div>
+<script>
+  const ms = document.getElementById('ms');
+  const frame = document.getElementById('frame');
+  const marker = document.querySelector('#bar div');
+  const start = performance.now();
+  let frames = 0;
+  function tick(now) {
+    const elapsed = Math.floor(now - start);
+    // Last four digits: big enough to read in a photo, and they never wrap between the two screens.
+    ms.textContent = String(elapsed % 10000).padStart(4, '0');
+    frame.textContent = 'fotogramma ' + (++frames);
+    // One sweep a second: where the photo is blurred, the bar still tells the time to a few ms.
+    marker.style.left = ((elapsed % 1000) / 1000 * 98) + 'vw';
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+</script>
+</body>
+</html>

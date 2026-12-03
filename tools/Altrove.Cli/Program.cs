@@ -520,7 +520,8 @@ static async Task<int> Send(Options options)
     var closed = new TaskCompletionSource<string>();
     session.Closed += why => closed.TrySetResult(why);
     session.StatsUpdated += s => Console.WriteLine(
-        $"  {s.SentFps:0.0} fps inviati, {s.Mbps:0.0} Mbit/s, RTT {s.RoundTripMs?.ToString("0") ?? "-"} ms, ricevitore {s.ReceiverFps?.ToString("0.0") ?? "-"} fps, scartati {s.DroppedFrames}, encoder a {s.TargetKbps} kbit/s");
+        $"  {s.SentFps:0.0} fps inviati, {s.Mbps:0.0} Mbit/s, RTT {s.RoundTripMs?.ToString("0") ?? "-"} ms, ricevitore {s.ReceiverFps?.ToString("0.0") ?? "-"} fps, scartati {s.DroppedFrames}, encoder a {s.TargetKbps} kbit/s" +
+        (s.DescribeLatency() is { } latency ? $", {latency}" : s.SenderMs is { } pc ? $", PC {pc:0} ms" : ""));
 
     H264Encoder.SimulateFailures(options.SimulateFailures, options.SimulateStall);
     await using var source = new ScreenVideoSource(monitor, options.Software);

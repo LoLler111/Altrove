@@ -423,9 +423,31 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
         val surface = surface ?: return
         val stream = stream ?: return
         decoder?.release()
-        decoder = VideoDecoder(surface, stream.width, stream.height, stream.fps, lowLatency = stream.lowLatency == true) {
+        decoder = VideoDecoder(surface, stream.width, stream.height, stream.fps, lowLatency = stream.lowLatency == true, clock = clock) {
             server?.send(Keyframe)
         }.also { it.start() }
+    }
+
+    // ---- Latency: this device pings the sender, whose pongs carry the clock of the video packets ----
+
+    private val clock = ClockSync()
+
+    // Ping t (ms, as the protocol says) → System.nanoTime() it went out at, for a round trip finer than a millisecond.
+    private val pingsSent = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    private fun sendClockPing() {
+        val now = System.nanoTime()
+        val t = now / 1_000_000
+        if (pingsSent.size > 16) pingsSent.clear()
+        pingsSent[t] = now
+        server?.send(Ping(t))
+    }
+
+    private fun onPong(pong: Pong) {
+        val received = System.nanoTime()
+        val senderNow = pong.now ?: return // a sender before 0.7: no latency
+        val sent = pingsSent.remove(pong.t) ?: return
+        clock.add(sent / 1000, senderNow, received / 1000)
     }
 
     // ---- "Riduci la latenza al minimo": the Wi-Fi stays awake between frames ----
@@ -473,6 +495,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
     }
 
     override fun onSenderConnected(connection: WebSocket) {
+        clock.reset() // another PC, another clock
         val hello = pendingHellos.remove(connection)
         senderName = hello?.name ?: ""
         _features.value = hello?.features.orEmpty().toSet()
@@ -500,6 +523,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
                 _state.value = ReceiverState.Connected(senderName)
             }
             is Ping -> connection.send(Messages.encode(Pong(message.t)))
+            is Pong -> onPong(message)
             is AudioStart -> synchronized(lock) {
                 player?.release()
                 player = runCatching { AudioPlayer(message) }.onFailure { Log.w("AltroveAudio", "No audio", it) }.getOrNull()
@@ -583,6 +607,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
     }
 
     override fun onSenderDisconnected(connection: WebSocket) {
+        clock.reset()
         releaseAudio()
         releaseMic(tellSender = false)
         statsJob?.cancel()
@@ -603,14 +628,24 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
     private fun startStats() {
         statsJob?.cancel()
         statsJob = scope.launch {
+            // Twice a second: the clock estimate takes the best of the last 15 s.
+            launch {
+                while (isActive) {
+                    sendClockPing()
+                    delay(500)
+                }
+            }
             while (isActive) {
                 delay(1000)
                 val decoder = synchronized(lock) { decoder } ?: continue
-                val (frames, dropped, decodeMs) = decoder.takeStats()
-                server?.send(Stats(frames.toDouble(), decodeMs, dropped))
+                val stats = decoder.takeStats()
+                server?.send(Stats(stats.frames.toDouble(), stats.decodeMs, stats.dropped, stats.latencyMs, stats.receiverMs))
                 val mbps = receivedBytes.getAndSet(0) * 8 / 1_000_000.0
                 val sound = synchronized(lock) { player }?.let { " · audio" } ?: ""
-                _stats.value = "$frames fps · ${"%.1f".format(mbps)} Mbit/s$sound · decodifica ${"%.0f".format(decodeMs)} ms" +
+                val latency = stats.latencyMs?.let { total ->
+                    " · latenza ${"%.0f".format(total)} ms" + (stats.receiverMs?.let { " (qui ${"%.0f".format(it)})" } ?: "")
+                } ?: ""
+                _stats.value = "${stats.frames} fps · ${"%.1f".format(mbps)} Mbit/s$sound$latency · decodifica ${"%.0f".format(stats.decodeMs)} ms" +
                     (decoder.decoderName?.let { " · $it" } ?: "")
             }
         }

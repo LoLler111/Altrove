@@ -1221,6 +1221,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void OnStats(SenderStats s) => Application.Current?.Dispatcher.BeginInvoke(() =>
     {
         var parts = new List<string> { $"{s.SentFps:0} fps", $"{s.Mbps:0.0} Mbit/s" };
+        if (s.DescribeLatency() is { } latency)
+            parts.Add(latency);
         if (s.CeilingKbps > 0 && s.TargetKbps < s.CeilingKbps)
             parts.Add($"qualità adattata alla rete: {s.TargetKbps / 1000.0:0.#} di {s.CeilingKbps / 1000} Mbit/s");
         if (s.RoundTripMs is { } rtt)

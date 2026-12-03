@@ -65,13 +65,22 @@ data object Keyframe : ControlMessage()
 @SerialName("ping")
 data class Ping(val t: Long) : ControlMessage()
 
+/** [now] (from 0.7, sender only): the sender's clock of the video packets' instants, in microseconds, when it answered. */
 @Serializable
 @SerialName("pong")
-data class Pong(val t: Long) : ControlMessage()
+data class Pong(val t: Long, val now: Long? = null) : ControlMessage()
 
 @Serializable
 @SerialName("stats")
-data class Stats(val fps: Double, val decodeMs: Double? = null, val dropped: Int? = null) : ControlMessage()
+data class Stats(
+    val fps: Double,
+    val decodeMs: Double? = null,
+    val dropped: Int? = null,
+    /** From 0.7: capture on the PC → this screen, estimated with [ClockSync][com.altrove.app.receiver.ClockSync]. */
+    val latencyMs: Double? = null,
+    /** From 0.7: this device's share, from the packet's arrival to the screen. */
+    val receiverMs: Double? = null,
+) : ControlMessage()
 
 @Serializable
 @SerialName("bye")

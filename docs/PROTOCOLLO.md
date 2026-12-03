@@ -143,10 +143,27 @@ Chiede un fotogramma completo (IDR). Va mandato quando il decoder riparte o perd
 `t` è un orologio qualsiasi di chi manda il ping, in millisecondi; il `pong` lo rimanda identico.
 Serve a misurare il tempo di andata e ritorno.
 
+Dalla 0.7 il trasmettitore, quando risponde a un `ping` del ricevitore, aggiunge `now`: il suo orologio degli istanti
+dei pacchetti video, in microsecondi, nel momento in cui risponde.
+```json
+{ "type": "pong", "t": 123456789, "now": 418812345678 }
+```
+Il ricevitore Android manda un `ping` ogni mezzo secondo mentre riceve e stima la differenza fra i due orologi come
+in NTP: l'istante `now` sta a metà del giro, e degli ultimi 30 giri vale quello più breve (l'errore è al massimo
+metà del giro). Così sa quando è stato catturato ogni fotogramma e misura la latenza (vedi `stats`).
+
 ### `stats` — ricevitore → trasmettitore, circa una volta al secondo
 ```json
-{ "type": "stats", "fps": 59.8, "decodeMs": 4.1, "dropped": 0 }
+{ "type": "stats", "fps": 59.8, "decodeMs": 4.1, "dropped": 0, "latencyMs": 27.6, "receiverMs": 8.9 }
 ```
+Dalla 0.7, medie dell'ultimo secondo, solo se misurabili:
+- `latencyMs`: dalla cattura sul PC (l'istante del pacchetto) all'immagine sullo schermo del ricevitore. Serve
+  `pong.now`. Android prende il momento in cui il fotogramma è arrivato davvero sullo schermo
+  (`OnFrameRenderedListener`), o, dove il sistema non lo dice, quello in cui il decoder lo consegna.
+- `receiverMs`: la parte del ricevitore, dall'arrivo del pacchetto allo schermo.
+
+Il trasmettitore Windows misura la sua parte (dalla cattura al pacchetto consegnato alla rete) e mostra
+«latenza 28 ms (PC 11 · rete 9 · ricevitore 8)», dove la rete è quello che resta.
 
 ### `stop` — trasmettitore → ricevitore
 ```json
@@ -295,7 +312,7 @@ Un messaggio WebSocket binario = un fotogramma compresso o un pezzo di audio:
 |---|---|
 | 0 | tipo: `1` = video, `2` = audio del PC, `3` = voce del ricevitore (dalla 0.4) |
 | 1 | flag (video): bit 0 = fotogramma chiave (IDR), bit 1 = contiene SPS/PPS; audio: 0 |
-| 2–9 | istante di presentazione in microsecondi, intero a 64 bit big-endian |
+| 2–9 | istante di presentazione in microsecondi, intero a 64 bit big-endian (dalla 0.7 il trasmettitore Windows ci mette l'istante della cattura, sullo stesso orologio di `pong.now`) |
 | 10… | video: il fotogramma H.264 in formato Annex B (NAL separati da `00 00 00 01`); audio: un pacchetto Opus o un blocco PCM |
 
 - Ogni fotogramma chiave è preceduto da SPS e PPS nello stesso pacchetto: un ricevitore può

@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.Surface
 import com.altrove.app.protocol.H264
 import com.altrove.app.protocol.VideoPacket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.TimeUnit
 
@@ -27,6 +28,8 @@ class VideoDecoder(
     private val height: Int,
     private val fps: Int,
     private val lowLatency: Boolean = false,
+    /** The sender's clock seen from here: with it the latency from capture on the PC is measured. */
+    private val clock: ClockSync? = null,
     /** Called when the decoder needs a fresh IDR: at start and after an error. */
     private val requestKeyframe: () -> Unit,
 ) {
@@ -50,10 +53,46 @@ class VideoDecoder(
 
     val decoderName: String? get() = codec?.name
 
+    // ---- Latency: from capture on the PC (the packet's instant, through [clock]) and from arrival here ----
+
+    // Packet instant → System.nanoTime() of its arrival. Written by the network thread, read when the frame is shown.
+    private val arrivals = ConcurrentHashMap<Long, Long>()
+
+    private class Latency {
+        var count = 0
+        var totalUs = 0L
+        var totalCount = 0
+        var receiverUs = 0L
+    }
+
+    private val latencyLock = Any()
+    // On screen, from Android's OnFrameRenderedListener; handed to the screen, where that is all there is.
+    private var shown = Latency()
+    private var released = Latency()
+
+    /** A frame reached the screen ([onScreen]) or was handed to it, at [nanos] (System.nanoTime). */
+    private fun countLatency(pts: Long, nanos: Long, onScreen: Boolean) {
+        val arrived = (if (onScreen) arrivals.remove(pts) else arrivals[pts]) ?: return
+        val captured = clock?.toLocal(pts)
+        val nowUs = nanos / 1000
+        synchronized(latencyLock) {
+            val into = if (onScreen) shown else released
+            into.count++
+            into.receiverUs += nowUs - arrived / 1000
+            // A clock estimate gone wrong (another sender's pongs) gives nonsense: leave it out.
+            if (captured != null && nowUs - captured in 0L..5_000_000L) {
+                into.totalUs += nowUs - captured
+                into.totalCount++
+            }
+        }
+    }
+
     fun start() = thread.start()
 
     /** Takes a frame from the network thread. Before the first IDR, and when far behind, frames are dropped. */
     fun submit(packet: VideoPacket) {
+        if (arrivals.size > 256) arrivals.clear() // frames dropped on the way never come to the screen
+        arrivals[packet.presentationMicros] = System.nanoTime()
         if (queue.size > maxQueued && !packet.isKeyframe) {
             // Far behind: throw the backlog away and wait for the sender's next IDR. The marker tells the
             // decoder thread where the hole is, in stream order: a flag set from here could be undone by a
@@ -71,8 +110,18 @@ class VideoDecoder(
     // until the next IDR may reach the decoder, or the picture smears until the screen changes there.
     private var waitingForKeyframe = true
 
-    fun takeStats(): Triple<Int, Int, Double> {
-        val result = Triple(renderedFrames, droppedFrames, decodeMillis)
+    /** The last second: frames shown and dropped, decode time, and the latency where it could be measured (ms). */
+    data class Stats(val frames: Int, val dropped: Int, val decodeMs: Double, val latencyMs: Double?, val receiverMs: Double?)
+
+    fun takeStats(): Stats {
+        val (latency, receiver) = synchronized(latencyLock) {
+            val from = if (shown.count > 0) shown else released
+            shown = Latency()
+            released = Latency()
+            (if (from.totalCount > 0) from.totalUs / 1000.0 / from.totalCount else null) to
+                (if (from.count > 0) from.receiverUs / 1000.0 / from.count else null)
+        }
+        val result = Stats(renderedFrames, droppedFrames, decodeMillis, latency, receiver)
         renderedFrames = 0
         droppedFrames = 0
         return result
@@ -151,6 +200,9 @@ class VideoDecoder(
         val codec = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         return try {
             codec.configure(format, surface, null, 0)
+            // When each frame really reached the screen (after the compositor), for the latency. Callbacks on the main
+            // thread: this one has no Looper. Some devices never call it: then the time it was handed over counts.
+            runCatching { codec.setOnFrameRenderedListener({ _, pts, nanos -> countLatency(pts, nanos, onScreen = true) }, null) }
             codec.start()
             inFlight = 0
             Log.i(TAG, "Decoding ${width}x$height with ${codec.name}${if (lowLatency) " (low latency)" else ""}")
@@ -219,6 +271,7 @@ class VideoDecoder(
     private fun drainOutput(codec: MediaCodec, info: MediaCodec.BufferInfo, queuedAt: HashMap<Long, Long>, waitUs: Long = 0) {
         // Show only the newest decoded frame: an older one would only add delay.
         var pending = -1
+        var pendingPts = 0L
         var timeout = waitUs
         while (true) {
             val index = codec.dequeueOutputBuffer(info, timeout)
@@ -230,6 +283,7 @@ class VideoDecoder(
                 droppedFrames++
             }
             pending = index
+            pendingPts = info.presentationTimeUs
             queuedAt.remove(info.presentationTimeUs)?.let { start ->
                 val ms = (SystemClock.elapsedRealtimeNanos() - start) / 1e6
                 decodeMillis = if (decodeMillis == 0.0) ms else decodeMillis * 0.9 + ms * 0.1
@@ -238,6 +292,7 @@ class VideoDecoder(
         if (pending >= 0) {
             codec.releaseOutputBuffer(pending, true)
             renderedFrames++
+            countLatency(pendingPts, System.nanoTime(), onScreen = false)
         }
     }
 

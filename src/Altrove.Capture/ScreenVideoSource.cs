@@ -27,7 +27,6 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
 
     private readonly MonitorInfo _monitor;
     private readonly bool _preferSoftware;
-    private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly object _lock = new();
     private EncoderSettings? _settings;
     private GraphicsDevice? _device;
@@ -155,17 +154,24 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
         {
             if (_disposed || _scheduler is not { } scheduler || _device is not { } device)
                 return;
-            var now = _clock.ElapsedTicks;
+            // The performance counter, as MediaClock: the frames' instants are the capture times the receiver measures from.
+            var now = Stopwatch.GetTimestamp();
             if (scheduler.OnCaptured(now) == CapturedFrameAction.Encode)
                 Encode(texture, now);
             else
+            {
                 Hold(device, texture);
+                _heldAt = now;
+            }
             ArmWake(scheduler, now);
         }
     }
 
-    /// <summary>Converts a frame and hands it to the encoder. Caller holds <see cref="_frameLock"/>.</summary>
-    private void Encode(ID3D11Texture2D texture, long now)
+    // When the held frame was captured: it goes out later, with its own instant.
+    private long _heldAt;
+
+    /// <summary>Converts a frame captured at <paramref name="capturedAt"/> and hands it to the encoder. Caller holds <see cref="_frameLock"/>.</summary>
+    private void Encode(ID3D11Texture2D texture, long capturedAt)
     {
         if (_converter is not { } converter || _encoder is not { } encoder)
             return;
@@ -185,7 +191,7 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
         {
             return;
         }
-        encoder.Submit(frame, ToMediaTime(now));
+        encoder.Submit(frame, ToMediaTime(capturedAt));
         if (encoder.FramesWithoutOutput > _stallFrames)
             OnFailure(new TimeoutException($"{encoder.Name} non produce più video: {encoder.FramesWithoutOutput} fotogrammi senza uscita."), encoder, null);
     }
@@ -229,12 +235,12 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
             // A timer of a pipeline already rebuilt, or torn down.
             if (_disposed || _scheduler is not { } scheduler || !ReferenceEquals(state, scheduler))
                 return;
-            var now = _clock.ElapsedTicks;
+            var now = Stopwatch.GetTimestamp();
             switch (scheduler.OnWake(now))
             {
                 case WakeAction.EncodeHeld when _heldValid && _held is { } held:
                     _heldValid = false;
-                    Encode(held, now);
+                    Encode(held, _heldAt);
                     break;
                 case WakeAction.Repeat:
                     _encoder?.Repeat(ToMediaTime(now));
@@ -260,8 +266,8 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
         }
     }
 
-    // Media Foundation counts in 100 ns units.
-    private static long ToMediaTime(long stopwatchTicks) => (long)(stopwatchTicks * (10_000_000.0 / Stopwatch.Frequency));
+    // Media Foundation counts in 100 ns units; the packets then carry microseconds of MediaClock.
+    private static long ToMediaTime(long stopwatchTicks) => MediaClock.ToMicros(stopwatchTicks) * 10;
 
     // About two seconds of a changing screen with nothing coming out: the encoder went silent.
     private int _stallFrames = int.MaxValue;

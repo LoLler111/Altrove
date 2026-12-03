@@ -56,6 +56,13 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   `WifiLock` a bassa latenza tenuto finché lo `start` lo chiede (`ReceiverController.setStream`), coda di 3 e, finché il
   decoder ha fotogrammi dentro, attesa sulla sua uscita (2 ms) invece che sulla coda (`VideoDecoder`). Cambiarlo fa
   ripartire il flusso. Se AMF accetti il VBV va ancora verificato sul fisso: `altrove-cli send … --low-latency` scrive «bassa latenza» nel nome dell'encoder, oppure «VBV di 1 fotogramma rifiutato».
+- Misura della latenza: l'istante di ogni pacchetto video è la cattura su `Core/Streaming/MediaClock` (contatore delle
+  prestazioni in µs, uno per processo; `ScreenVideoSource` usa `Stopwatch.GetTimestamp()`, il fotogramma trattenuto
+  porta il suo istante). Il ricevitore fa `ping` ogni 500 ms, il PC risponde con `pong.now`; `receiver/ClockSync.kt`
+  (testato) stima lo scarto degli orologi; `VideoDecoder` misura cattura → schermo (`OnFrameRenderedListener`, altrimenti
+  il rilascio) e arrivo → schermo, e li manda in `stats` (`latencyMs`, `receiverMs`). Il PC aggiunge la sua parte
+  (cattura → socket, `SenderStats.SenderMs`) e scrive «latenza 28 ms (PC 11 · rete 9 · ricevitore 8)». Prova con la foto:
+  `tools/prova/cronometro.html` (vedi LEGGIMI). Quanto la stima si allontani dalla foto va ancora verificato sul fisso.
 - Riconnessione: `SenderSession.CanReconnect` (rete persa, 8 s senza risposte, `bye` `away` quando l'APK va in
   secondo piano) → `MainViewModel.ReconnectAsync` riprova per 2 minuti, stato `Reconnecting`, monitor virtuale tenuto.
 - Abbinamento con PIN: il ricevitore annuncia `pairing`; `ReceiverServer` tiene le connessioni nuove in attesa finché

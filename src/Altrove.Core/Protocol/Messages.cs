@@ -175,9 +175,15 @@ public sealed record KeyframeMessage : ControlMessage;
 
 public sealed record PingMessage(long T) : ControlMessage;
 
-public sealed record PongMessage(long T) : ControlMessage;
+/// <summary>
+/// <c>Now</c> (from 0.7, sender only): the sender's clock of the video packets' presentation instants, in microseconds,
+/// when it answered. With it the receiver estimates the offset between the two clocks and measures the latency.
+/// </summary>
+public sealed record PongMessage(long T, long? Now = null) : ControlMessage;
 
-public sealed record StatsMessage(double Fps, double? DecodeMs = null, int? Dropped = null) : ControlMessage;
+/// <param name="LatencyMs">From 0.7: from capture on the sender to the picture on the receiver's screen (estimated with <c>pong.now</c>).</param>
+/// <param name="ReceiverMs">From 0.7: the receiver's own share of it, from the packet's arrival to the screen.</param>
+public sealed record StatsMessage(double Fps, double? DecodeMs = null, int? Dropped = null, double? LatencyMs = null, double? ReceiverMs = null) : ControlMessage;
 
 public sealed record ByeMessage(string Reason) : ControlMessage;
 

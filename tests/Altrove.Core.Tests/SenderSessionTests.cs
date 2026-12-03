@@ -250,6 +250,37 @@ public class SenderSessionTests
         Assert.Equal("v", keys.Single().Key);
     }
 
+    [Fact]
+    public async Task Latency_the_receiver_pings_for_and_reports_reaches_the_stats()
+    {
+        await using var receiver = await FakeReceiver.StartAsync();
+        await using var session = await SenderSession.ConnectAsync(receiver.Uri, Sender, CancellationToken.None);
+        var stats = new System.Collections.Concurrent.ConcurrentQueue<SenderStats>();
+        session.StatsUpdated += stats.Enqueue;
+        var source = new FakeSource();
+        await session.StartAsync(source, new EncoderSettings(1280, 720, 60, 8000), StreamModes.Mirror, CancellationToken.None);
+        Assert.IsType<HelloMessage>(await receiver.NextControlAsync());
+
+        // The pong carries the clock of the frames' instants, for the receiver to line its own clock up with.
+        var before = MediaClock.NowMicros;
+        await receiver.SendAsync(new PingMessage(77));
+        PongMessage? pong = null;
+        while (pong is null)
+            pong = await receiver.NextControlAsync().WaitAsync(TimeSpan.FromSeconds(5)) as PongMessage;
+        Assert.Equal(77, pong.T);
+        Assert.InRange(pong.Now ?? 0, before, MediaClock.NowMicros);
+
+        // A frame captured 5 ms ago: the PC's share is at least that.
+        source.Emit(Idr(MediaClock.NowMicros - 5000));
+        await receiver.SendAsync(new StatsMessage(60, 4, 0, LatencyMs: 30, ReceiverMs: 9));
+        await WaitUntil(() => stats.Any(s => s.LatencyMs is not null && s.SenderMs is not null), seconds: 4);
+        var last = stats.Last(s => s.LatencyMs is not null && s.SenderMs is not null);
+        Assert.Equal(30, last.LatencyMs);
+        Assert.InRange(last.SenderMs!.Value, 5, 1000);
+        Assert.Equal(30 - last.SenderMs.Value - 9, last.NetworkMs!.Value, 3);
+        Assert.StartsWith("latenza 30 ms (PC ", last.DescribeLatency());
+    }
+
     private sealed class FakePairing : IPairingHandler
     {
         public Dictionary<string, string> Tokens { get; } = [];
@@ -270,9 +301,9 @@ public class SenderSessionTests
 
     private static EncodedFrame Delta(long pts) => new(new byte[] { 0, 0, 0, 1, 0x41, 9 }, pts, false);
 
-    private static async Task WaitUntil(Func<bool> condition)
+    private static async Task WaitUntil(Func<bool> condition, int seconds = 2)
     {
-        for (var i = 0; i < 100 && !condition(); i++)
+        for (var i = 0; i < seconds * 50 && !condition(); i++)
             await Task.Delay(20);
         Assert.True(condition());
     }

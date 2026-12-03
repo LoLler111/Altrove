@@ -45,3 +45,17 @@ trasmissione e un'impressione sul ritardo (prova a muovere il mouse).
      o fps dal pannello.
    Da mandare: cosa non ha funzionato o era scomodo; se l'app sul PC si chiude o
    segnala un errore, il file %LOCALAPPDATA%\Altrove\altrove.log (se c'e').
+
+5) LATENZA (versione 0.7)
+   a) Il numero: con il tablet aggiornato, in basso nell'app compare
+      "latenza 28 ms (PC 11 · rete 9 · ricevitore 8)": dalla cattura sul PC
+      all'immagine sullo schermo del tablet, e quanto ne prende ogni pezzo.
+      Sul tablet lo stesso numero e' nel pannello ("latenza ... (qui ...)").
+      Prova con "Riduci la latenza al minimo" spento e acceso.
+      Con altrove-cli: altrove-cli.exe send <indirizzo del tablet> --seconds 30
+      (aggiungi --low-latency per l'altra modalita').
+   b) La prova con la foto, che conta anche lo schermo del tablet:
+      apri cronometro.html nel browser sullo schermo che trasmetti (Duplica),
+      premi F11, metti il tablet accanto e fai una foto con il telefono che
+      prenda tutti e due. La differenza fra i due numeri grandi e' la latenza vera.
+      Fai 5-10 foto e mandami i numeri, insieme a quello che diceva l'app.

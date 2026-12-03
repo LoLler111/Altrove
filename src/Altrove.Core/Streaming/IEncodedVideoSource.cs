@@ -1,6 +1,6 @@
 namespace Altrove.Core.Streaming;
 
-/// <summary>One compressed H.264 access unit in Annex B format.</summary>
+/// <summary>One compressed H.264 access unit in Annex B format; <c>TimestampMicros</c> on <see cref="MediaClock"/>, when it was captured.</summary>
 public readonly record struct EncodedFrame(ReadOnlyMemory<byte> Data, long TimestampMicros, bool IsKeyframe);
 
 /// <param name="LowLatency">

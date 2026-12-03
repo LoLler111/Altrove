@@ -184,6 +184,17 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void Latency_fields_match_the_android_side()
+    {
+        Assert.Equal("{\"type\":\"pong\",\"t\":42}", new PongMessage(42).ToJson());
+        Assert.Equal(new PongMessage(42, 123456789012), ControlMessage.Parse("{\"type\":\"pong\",\"t\":42,\"now\":123456789012}"));
+        var stats = Assert.IsType<StatsMessage>(ControlMessage.Parse(
+            "{\"type\":\"stats\",\"fps\":60.0,\"decodeMs\":4.0,\"dropped\":0,\"latencyMs\":28.5,\"receiverMs\":9.0}"));
+        Assert.Equal(new StatsMessage(60, 4, 0, 28.5, 9), stats);
+        Assert.Null(Assert.IsType<StatsMessage>(ControlMessage.Parse("{\"type\":\"stats\",\"fps\":60}")).LatencyMs);
+    }
+
+    [Fact]
     public void Low_latency_rides_on_start_settings_and_configure()
     {
         // Absent when off, so receivers before 0.7 see the same start as ever.

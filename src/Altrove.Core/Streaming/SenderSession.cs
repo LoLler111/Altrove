@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
@@ -9,6 +10,9 @@ namespace Altrove.Core.Streaming;
 
 /// <param name="TargetKbps">The bitrate asked of the encoder now (the adaptive bitrate may keep it under the user's choice).</param>
 /// <param name="CeilingKbps">The user's choice of bitrate.</param>
+/// <param name="SenderMs">The PC's share of the latency: from capture to the frame handed to the network.</param>
+/// <param name="LatencyMs">From capture to the receiver's screen, as the receiver measured it (receivers from 0.7).</param>
+/// <param name="ReceiverMs">The receiver's share: from arrival to its screen.</param>
 public sealed record SenderStats(
     double SentFps,
     double Mbps,
@@ -17,7 +21,31 @@ public sealed record SenderStats(
     int DroppedFrames,
     int QueuedFrames,
     int TargetKbps = 0,
-    int CeilingKbps = 0);
+    int CeilingKbps = 0,
+    double? SenderMs = null,
+    double? LatencyMs = null,
+    double? ReceiverMs = null)
+{
+    /// <summary>What is left of the latency for the network (socket buffers, Wi-Fi), when all three are known.</summary>
+    public double? NetworkMs => LatencyMs is { } total && SenderMs is { } sender && ReceiverMs is { } receiver
+        ? Math.Max(0, total - sender - receiver)
+        : null;
+
+    /// <summary>"latenza 28 ms (PC 11 · rete 9 · tablet 8)", or null when the receiver does not measure it.</summary>
+    public string? DescribeLatency()
+    {
+        if (LatencyMs is not { } total)
+            return null;
+        var parts = new List<string>();
+        if (SenderMs is { } sender)
+            parts.Add($"PC {sender:0}");
+        if (NetworkMs is { } network)
+            parts.Add($"rete {network:0}");
+        if (ReceiverMs is { } receiver)
+            parts.Add($"ricevitore {receiver:0}");
+        return parts.Count > 0 ? $"latenza {total:0} ms ({string.Join(" · ", parts)})" : $"latenza {total:0} ms";
+    }
+}
 
 /// <summary>What the sender keeps and asks for when a receiver wants to be paired (feature <see cref="Features.Pairing"/>).</summary>
 public interface IPairingHandler
@@ -72,7 +100,8 @@ public sealed class SenderSession : IAsyncDisposable
     private int _framesSent, _droppedTotal;
     private long _bytesSent;
     private long _statsStart;
-    private double? _roundTripMs, _receiverFps;
+    private double? _roundTripMs, _receiverFps, _latencyMs, _receiverMs;
+    private long _senderMicros, _senderSamples;
     private int _overflows;
 
     // Adaptive bitrate: the encoder's rate follows what the network carries, up to the user's choice.
@@ -448,7 +477,10 @@ public sealed class SenderSession : IAsyncDisposable
                     {
                         await _socket.SendAsync(packet, WebSocketMessageType.Binary, true, token);
                         if (isVideo)
+                        {
                             Interlocked.Increment(ref _framesSent);
+                            CountSenderLatency(packet);
+                        }
                         Interlocked.Add(ref _bytesSent, packet.Length);
                     }
                     else
@@ -500,13 +532,15 @@ public sealed class SenderSession : IAsyncDisposable
                         _source?.RequestKeyframe();
                         break;
                     case PingMessage ping:
-                        EnqueueControl(new PongMessage(ping.T));
+                        EnqueueControl(new PongMessage(ping.T, MediaClock.NowMicros));
                         break;
                     case PongMessage pong:
                         _roundTripMs = _clock.ElapsedMilliseconds - pong.T;
                         break;
                     case StatsMessage stats:
                         _receiverFps = stats.Fps;
+                        _latencyMs = stats.LatencyMs;
+                        _receiverMs = stats.ReceiverMs;
                         break;
                     case TouchMessage touch:
                         TouchReceived?.Invoke(touch);
@@ -570,6 +604,19 @@ public sealed class SenderSession : IAsyncDisposable
         }
     }
 
+    /// <summary>From capture (the packet's instant, on <see cref="MediaClock"/>) to the socket taking the frame.</summary>
+    private void CountSenderLatency(byte[] packet)
+    {
+        if (packet.Length < VideoPacket.HeaderSize)
+            return;
+        var micros = MediaClock.NowMicros - BinaryPrimitives.ReadInt64BigEndian(packet.AsSpan(2, 8));
+        // A source on another clock (tests) gives nonsense: leave it out.
+        if (micros is < 0 or > 10_000_000)
+            return;
+        Interlocked.Add(ref _senderMicros, micros);
+        Interlocked.Increment(ref _senderSamples);
+    }
+
     private void ReportStatsIfDue()
     {
         var now = _clock.ElapsedTicks;
@@ -579,6 +626,9 @@ public sealed class SenderSession : IAsyncDisposable
         _statsStart = now;
         var frames = Interlocked.Exchange(ref _framesSent, 0);
         var bytes = Interlocked.Exchange(ref _bytesSent, 0);
+        var senderSamples = Interlocked.Exchange(ref _senderSamples, 0);
+        var senderMicros = Interlocked.Exchange(ref _senderMicros, 0);
+        double? senderMs = senderSamples > 0 ? senderMicros / 1000.0 / senderSamples : null;
         int queued, dropped, overflows;
         lock (_lock)
         {
@@ -595,7 +645,7 @@ public sealed class SenderSession : IAsyncDisposable
             target = adaptive.CurrentKbps;
         }
         StatsUpdated?.Invoke(new SenderStats(frames / elapsed, bytes * 8 / elapsed / 1_000_000, _roundTripMs, _receiverFps, dropped, queued,
-            target, _ceilingKbps));
+            target, _ceilingKbps, senderMs, _latencyMs, _receiverMs));
     }
 
     /// <summary>Ends the session, telling the receiver why if it is still listening.</summary>
