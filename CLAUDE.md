@@ -50,6 +50,12 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   `SenderSession` (coda piena o RTT molto sopra il minimo → giù di un terzo; 5 s buoni → su); `H264Encoder.SetBitrate`
   lo applica con ICodecAPI sul thread dell'encoder prima del fotogramma successivo. Sul fisso va ancora verificato che
   AMF accetti il cambio al volo (`altrove-cli send … --adaptive` stampa i kbit/s dell'encoder).
+- «Riduci la latenza al minimo» (`EncoderSettings.LowLatency`, `lowLatency` in `start`/`settings`/`configure`): sul PC
+  preset più veloce (`CodecQualityVsSpeed` 0) e VBV di un fotogramma (`AVEncCommonBufferSize`, riapplicato a ogni cambio
+  di bitrate) in `H264Encoder`, coda di invio di 3 fotogrammi (`SenderSession.LowLatencyQueuedFrames`); su Android
+  `WifiLock` a bassa latenza tenuto finché lo `start` lo chiede (`ReceiverController.setStream`), coda di 3 e, finché il
+  decoder ha fotogrammi dentro, attesa sulla sua uscita (2 ms) invece che sulla coda (`VideoDecoder`). Cambiarlo fa
+  ripartire il flusso. Se AMF accetti il VBV va ancora verificato sul fisso: `altrove-cli send … --low-latency` scrive «bassa latenza» nel nome dell'encoder, oppure «VBV di 1 fotogramma rifiutato».
 - Riconnessione: `SenderSession.CanReconnect` (rete persa, 8 s senza risposte, `bye` `away` quando l'APK va in
   secondo piano) → `MainViewModel.ReconnectAsync` riprova per 2 minuti, stato `Reconnecting`, monitor virtuale tenuto.
 - Abbinamento con PIN: il ricevitore annuncia `pairing`; `ReceiverServer` tiene le connessioni nuove in attesa finché

@@ -57,6 +57,23 @@ public class SenderSessionTests
     }
 
     [Fact]
+    public async Task Low_latency_reaches_the_receiver_in_start_and_the_source_in_its_settings()
+    {
+        await using var receiver = await FakeReceiver.StartAsync();
+        await using var session = await SenderSession.ConnectAsync(receiver.Uri, Sender, CancellationToken.None);
+        var first = new FakeSource();
+        await session.StartAsync(first, new EncoderSettings(1920, 1080, 60, 8000, LowLatency: true), StreamModes.Mirror, CancellationToken.None);
+        Assert.IsType<HelloMessage>(await receiver.NextControlAsync());
+        var start = Assert.IsType<StartMessage>(await receiver.NextControlAsync(skipPings: true));
+        Assert.True(start.LowLatency);
+        Assert.True(first.Settings?.LowLatency);
+
+        // Back to normal: the field is left out, as for an older sender.
+        await session.SwitchSourceAsync(new FakeSource(), new EncoderSettings(1920, 1080, 60, 8000), StreamModes.Mirror, CancellationToken.None);
+        Assert.Null(Assert.IsType<StartMessage>(await receiver.NextControlAsync(skipPings: true)).LowLatency);
+    }
+
+    [Fact]
     public async Task Touch_configure_and_a_new_source_without_reconnecting()
     {
         await using var receiver = await FakeReceiver.StartAsync();
@@ -267,8 +284,10 @@ public class SenderSessionTests
         public string EncoderName => "fake";
         public event Action<EncodedFrame>? FrameEncoded;
         public event Action<Exception>? Failed;
+        public EncoderSettings? Settings;
         public Task StartAsync(EncoderSettings settings, CancellationToken token)
         {
+            Settings = settings;
             StartKbps = settings.BitrateKbps;
             return Task.CompletedTask;
         }

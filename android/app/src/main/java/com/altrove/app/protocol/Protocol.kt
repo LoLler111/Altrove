@@ -41,9 +41,17 @@ data class Hello(
     fun supports(feature: String) = features?.contains(feature) == true
 }
 
+/** A stream follows. [lowLatency] true: keep the Wi-Fi awake and the queue short (absent = false). */
 @Serializable
 @SerialName("start")
-data class Start(val codec: String, val width: Int, val height: Int, val fps: Int, val mode: String) : ControlMessage()
+data class Start(
+    val codec: String,
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val mode: String,
+    val lowLatency: Boolean? = null,
+) : ControlMessage()
 
 @Serializable
 @SerialName("stop")
@@ -211,6 +219,8 @@ data class StreamSettings(
     val audio: Boolean? = null,
     val touch: Boolean? = null,
     val mic: Boolean? = null,
+    /** "Riduci la latenza al minimo"; null from senders before 0.7, which do not have it. */
+    val lowLatency: Boolean? = null,
 ) : ControlMessage()
 
 /** A request to change some settings; null fields stay as they are. */
@@ -225,6 +235,7 @@ data class Configure(
     val scale: Int? = null,
     val audio: Boolean? = null,
     val mic: Boolean? = null,
+    val lowLatency: Boolean? = null,
 ) : ControlMessage()
 
 /** One finger, at a position on the streamed image from 0 to 1. */

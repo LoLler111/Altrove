@@ -22,6 +22,8 @@ public sealed class AppSettings
     public bool UseTabletMic { get; set; }
     /// <summary>The bitrate follows the network, up to the chosen one.</summary>
     public bool AdaptiveBitrate { get; set; } = true;
+    /// <summary>"Riduci la latenza al minimo": fastest encoder preset, small frames, short queues on both sides.</summary>
+    public bool LowLatency { get; set; }
     /// <summary>The note that X leaves Altrove in the notification area was shown once.</summary>
     public bool TrayHintShown { get; set; }
     /// <summary>Receiver id → the token it gave when paired with its PIN.</summary>

@@ -121,6 +121,14 @@ legge il traffico della rete.
 `mode`: `mirror` (duplica) oppure `extend` (schermo virtuale, dalla fase 2). Dopo `start` arrivano i pacchetti video.
 Un nuovo `start` durante la trasmissione (es. risoluzione cambiata) fa ripartire il decoder.
 
+`lowLatency` (facoltativo, dalla 0.7; assente = `false`): «Riduci la latenza al minimo». Il trasmettitore usa
+l'encoder nella modalità più veloce, con un buffer di controllo del bitrate (VBV) di un solo fotogramma, e scarta
+la coda già da 3 fotogrammi (invece di 8). Il ricevitore fa lo stesso con la sua coda, tiene il Wi-Fi sveglio fra
+un fotogramma e l'altro (Android: `WifiLock` a bassa latenza) e mostra un fotogramma appena il decoder lo restituisce.
+```json
+{ "type": "start", "codec": "h264", "width": 1920, "height": 1080, "fps": 60, "mode": "mirror", "lowLatency": true }
+```
+
 ### `keyframe` — ricevitore → trasmettitore
 ```json
 { "type": "keyframe" }
@@ -170,6 +178,8 @@ qualcosa cambia.
   più grande che sta nello schermo del ricevitore. Con `resolutions`, `maxHeight` è quello della risoluzione in uso
   (mai `0`); il ricevitore la chiede con `configure` e `maxHeight`. `maxHeights` resta per i ricevitori 0.2.
 - `touch` (dalla 0.4): `false` se sul PC tocco e trackpad sono spenti (i messaggi `touch` e `mouse` vengono ignorati).
+- `lowLatency` (dalla 0.7): se «Riduci la latenza al minimo» è acceso. Assente nei trasmettitori che non ce l'hanno:
+  il ricevitore mostra l'interruttore solo se c'è.
 - `scale` e `choices.scales` (dalla 0.3, funzione `scale`): la scala di Windows dello schermo virtuale in
   percentuale. Solo in `extend`; in `mirror` `scales` è vuoto e `scale` manca.
 
@@ -178,7 +188,7 @@ qualcosa cambia.
 { "type": "configure", "mode": "extend", "maxHeight": 720 }
 ```
 Solo i campi da cambiare, fra `mode`, `screen`, `maxHeight`, `fps`, `bitrateKbps`, `scale`, con valori presi da
-`choices`. Il trasmettitore applica senza chiudere la connessione: manda un nuovo `start` (il
+`choices`, e dalla 0.7 `lowLatency` (`true`/`false`, solo se `settings` lo contiene). Il trasmettitore applica senza chiudere la connessione: manda un nuovo `start` (il
 ricevitore fa ripartire il decoder) e un nuovo `settings`. Se non può, rimanda il `settings` di prima
 con un `notice`.
 

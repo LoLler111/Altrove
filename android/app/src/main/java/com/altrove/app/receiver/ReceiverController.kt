@@ -3,6 +3,7 @@ package com.altrove.app.receiver
 import android.content.Context
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -326,7 +327,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
         synchronized(lock) {
             decoder?.release()
             decoder = null
-            stream = null
+            setStream(null)
         }
         _state.value = waiting()
     }
@@ -422,7 +423,36 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
         val surface = surface ?: return
         val stream = stream ?: return
         decoder?.release()
-        decoder = VideoDecoder(surface, stream.width, stream.height, stream.fps) { server?.send(Keyframe) }.also { it.start() }
+        decoder = VideoDecoder(surface, stream.width, stream.height, stream.fps, lowLatency = stream.lowLatency == true) {
+            server?.send(Keyframe)
+        }.also { it.start() }
+    }
+
+    // ---- "Riduci la latenza al minimo": the Wi-Fi stays awake between frames ----
+
+    /**
+     * Without it Android lets the Wi-Fi radio doze between packets even with the screen on, and frames arrive in
+     * bursts tens of milliseconds late. The low-latency lock (Android 10+) works only while the app is on screen
+     * with the screen on, which is when it streams.
+     */
+    private val wifiLock: WifiManager.WifiLock? by lazy {
+        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        runCatching { wifi?.createWifiLock(mode, "Altrove:lowLatency")?.apply { setReferenceCounted(false) } }.getOrNull()
+    }
+
+    /** The stream being shown (under [lock]); the Wi-Fi lock follows its lowLatency. */
+    private fun setStream(value: Start?) {
+        stream = value
+        val wifi = wifiLock ?: return
+        runCatching {
+            if (value?.lowLatency == true) {
+                if (!wifi.isHeld) wifi.acquire()
+            } else if (wifi.isHeld) {
+                wifi.release()
+            }
+        }.onFailure { Log.w("AltroveWifi", "Wi-Fi lock", it) }
     }
 
     // ---- Server events (network threads) ----
@@ -455,7 +485,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
             is Start -> {
                 lastStartAt = android.os.SystemClock.elapsedRealtime()
                 synchronized(lock) {
-                    stream = message
+                    setStream(message)
                     startDecoder()
                 }
                 _state.value = ReceiverState.Streaming(senderName, message.width, message.height, message.fps)
@@ -465,7 +495,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
                 synchronized(lock) {
                     decoder?.release()
                     decoder = null
-                    stream = null
+                    setStream(null)
                 }
                 _state.value = ReceiverState.Connected(senderName)
             }
@@ -564,7 +594,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
         synchronized(lock) {
             decoder?.release()
             decoder = null
-            stream = null
+            setStream(null)
         }
         _stats.value = ""
         _state.value = waiting()

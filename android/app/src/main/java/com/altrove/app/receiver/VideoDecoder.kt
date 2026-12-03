@@ -16,16 +16,26 @@ import java.util.concurrent.TimeUnit
 /**
  * Hardware H.264 decoding straight onto a Surface, tuned for latency: low-latency mode where the
  * device has it, every decoded frame shown at once, and when frames pile up only the newest shown.
+ *
+ * With [lowLatency] ("Riduci la latenza al minimo") the queue is shorter, and while the decoder holds a frame the
+ * loop waits on the decoder's output rather than on the network queue, so a decoded frame is shown the moment it
+ * comes out instead of up to 5 ms later.
  */
 class VideoDecoder(
     private val surface: Surface,
     private val width: Int,
     private val height: Int,
     private val fps: Int,
+    private val lowLatency: Boolean = false,
     /** Called when the decoder needs a fresh IDR: at start and after an error. */
     private val requestKeyframe: () -> Unit,
 ) {
     private val queue = LinkedBlockingDeque<VideoPacket>()
+    private val maxQueued = if (lowLatency) LOW_LATENCY_MAX_QUEUED else MAX_QUEUED
+
+    // Decoder thread only: frames given to the decoder and not out yet. Some decoders swallow one now and then
+    // (it only means a little more polling), so it is a hint, reset with the codec.
+    private var inFlight = 0
     @Volatile private var running = true
     private var codec: MediaCodec? = null
     private val thread = Thread(::loop, "Altrove decoder").apply { priority = Thread.MAX_PRIORITY }
@@ -44,7 +54,7 @@ class VideoDecoder(
 
     /** Takes a frame from the network thread. Before the first IDR, and when far behind, frames are dropped. */
     fun submit(packet: VideoPacket) {
-        if (queue.size > MAX_QUEUED && !packet.isKeyframe) {
+        if (queue.size > maxQueued && !packet.isKeyframe) {
             // Far behind: throw the backlog away and wait for the sender's next IDR. The marker tells the
             // decoder thread where the hole is, in stream order: a flag set from here could be undone by a
             // keyframe it took just before the clear, and the frames after the hole would be decoded.
@@ -80,8 +90,10 @@ class VideoDecoder(
         val queuedAt = HashMap<Long, Long>()
         try {
             while (running) {
+                // Low latency, decoder busy: only peek at the queue, and wait on the decoder's output below instead.
+                val waitOnDecoder = lowLatency && codec != null && inFlight > 0
                 val packet = try {
-                    queue.poll(5, TimeUnit.MILLISECONDS)
+                    if (waitOnDecoder) queue.poll() else queue.poll(5, TimeUnit.MILLISECONDS)
                 } catch (e: InterruptedException) {
                     break
                 }
@@ -103,7 +115,7 @@ class VideoDecoder(
                         codec?.let { queueInput(it, packet, info, queuedAt) }
                     }
                 }
-                codec?.let { drainOutput(it, info, queuedAt) }
+                codec?.let { drainOutput(it, info, queuedAt, if (waitOnDecoder && packet == null) OUTPUT_WAIT_US else 0) }
             }
         } catch (e: Exception) {
             if (running) Log.w(TAG, "Decoder failed", e)
@@ -140,7 +152,8 @@ class VideoDecoder(
         return try {
             codec.configure(format, surface, null, 0)
             codec.start()
-            Log.i(TAG, "Decoding ${width}x$height with ${codec.name}")
+            inFlight = 0
+            Log.i(TAG, "Decoding ${width}x$height with ${codec.name}${if (lowLatency) " (low latency)" else ""}")
             codec
         } catch (e: Exception) {
             Log.w(TAG, "Cannot configure ${codec.name}", e)
@@ -192,6 +205,7 @@ class VideoDecoder(
         queuedAt[packet.presentationMicros] = SystemClock.elapsedRealtimeNanos()
         if (queuedAt.size > 64) queuedAt.clear()
         codec.queueInputBuffer(index, 0, packet.length, packet.presentationMicros, 0)
+        inFlight++
     }
 
     /** A frame never reached the decoder: skip to the next IDR and ask the sender for one now. */
@@ -201,12 +215,16 @@ class VideoDecoder(
         requestKeyframe()
     }
 
-    private fun drainOutput(codec: MediaCodec, info: MediaCodec.BufferInfo, queuedAt: HashMap<Long, Long>) {
+    /** [waitUs]: how long to wait for the first decoded frame (0: take only what is ready). */
+    private fun drainOutput(codec: MediaCodec, info: MediaCodec.BufferInfo, queuedAt: HashMap<Long, Long>, waitUs: Long = 0) {
         // Show only the newest decoded frame: an older one would only add delay.
         var pending = -1
+        var timeout = waitUs
         while (true) {
-            val index = codec.dequeueOutputBuffer(info, 0)
+            val index = codec.dequeueOutputBuffer(info, timeout)
+            timeout = 0
             if (index < 0) break
+            if (inFlight > 0) inFlight--
             if (pending >= 0) {
                 codec.releaseOutputBuffer(pending, false)
                 droppedFrames++
@@ -227,6 +245,11 @@ class VideoDecoder(
         const val TAG = "AltroveDecoder"
         // About 130 ms at 60 fps, as on the sender side.
         const val MAX_QUEUED = 8
+        // With "Riduci la latenza al minimo": about 50 ms, as on the sender side.
+        const val LOW_LATENCY_MAX_QUEUED = 3
+        // Longest wait on the decoder's output before looking at the network queue again: a frame that arrives
+        // meanwhile waits at most this long, a decoded one not at all.
+        const val OUTPUT_WAIT_US = 2_000L
         // Longest wait for a free decoder input before the frame counts as lost.
         const val INPUT_WAIT_MS = 150L
         /** Queue marker: frames were thrown away here. */

@@ -166,7 +166,8 @@ public sealed record HelloMessage(
     public bool Supports(string feature) => Features?.Contains(feature) == true;
 }
 
-public sealed record StartMessage(string Codec, int Width, int Height, int Fps, string Mode) : ControlMessage;
+/// <summary>A stream follows. <c>LowLatency</c> true: the receiver keeps its Wi-Fi awake and its queue short (absent = false).</summary>
+public sealed record StartMessage(string Codec, int Width, int Height, int Fps, string Mode, bool? LowLatency = null) : ControlMessage;
 
 public sealed record StopMessage : ControlMessage;
 
@@ -207,7 +208,8 @@ public sealed record SettingsMessage(
     int? Scale = null,
     bool? Audio = null,
     bool? Touch = null,
-    bool? Mic = null) : ControlMessage;
+    bool? Mic = null,
+    bool? LowLatency = null) : ControlMessage;
 
 /// <summary>A receiver's request to change some settings; null fields stay as they are.</summary>
 public sealed record ConfigureMessage(
@@ -218,7 +220,8 @@ public sealed record ConfigureMessage(
     int? BitrateKbps = null,
     int? Scale = null,
     bool? Audio = null,
-    bool? Mic = null) : ControlMessage;
+    bool? Mic = null,
+    bool? LowLatency = null) : ControlMessage;
 
 /// <summary>One finger on the receiver's screen, at a position on the streamed image from 0 to 1.</summary>
 public sealed record TouchPointer(int Id, double X, double Y, string State);

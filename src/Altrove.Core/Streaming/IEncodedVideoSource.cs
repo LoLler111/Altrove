@@ -3,7 +3,11 @@ namespace Altrove.Core.Streaming;
 /// <summary>One compressed H.264 access unit in Annex B format.</summary>
 public readonly record struct EncodedFrame(ReadOnlyMemory<byte> Data, long TimestampMicros, bool IsKeyframe);
 
-public sealed record EncoderSettings(int Width, int Height, int Fps, int BitrateKbps);
+/// <param name="LowLatency">
+/// "Riduci la latenza al minimo": the encoder favours speed and keeps every frame near its share of the bitrate
+/// (no frame big enough to clog the Wi-Fi), and the send queue is short (frames dropped rather than delayed).
+/// </param>
+public sealed record EncoderSettings(int Width, int Height, int Fps, int BitrateKbps, bool LowLatency = false);
 
 /// <summary>Something that produces H.264: the screen capture + encoder on Windows, a fake one in tests.</summary>
 public interface IEncodedVideoSource : IAsyncDisposable

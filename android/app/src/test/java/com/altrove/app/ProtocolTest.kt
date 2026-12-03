@@ -45,6 +45,20 @@ class ProtocolTest {
     }
 
     @Test
+    fun low_latency_rides_on_start_settings_and_configure() {
+        // The same messages as ProtocolTests.Low_latency_rides_on_start_settings_and_configure on the PC.
+        val start = Messages.parse("""{"type":"start","codec":"h264","width":1280,"height":720,"fps":60,"mode":"mirror","lowLatency":true}""")
+        assertEquals(Start("h264", 1280, 720, 60, "mirror", lowLatency = true), start)
+        assertNull((Messages.parse("""{"type":"start","codec":"h264","width":1280,"height":720,"fps":60,"mode":"mirror"}""") as Start).lowLatency)
+        assertEquals("""{"type":"configure","lowLatency":true}""", Messages.encode(Configure(lowLatency = true)))
+        val settings = Messages.parse(
+            """{"type":"settings","mode":"mirror","maxHeight":1080,"fps":60,"bitrateKbps":12000,""" +
+                """"choices":{"modes":["mirror"],"screens":[],"maxHeights":[0],"fps":[60],"bitratesKbps":[12000]},"lowLatency":false}""",
+        ) as StreamSettings
+        assertEquals(false, settings.lowLatency)
+    }
+
+    @Test
     fun unknown_types_and_garbage_are_null() {
         assertNull(Messages.parse("""{"type":"future","x":1}"""))
         assertNull(Messages.parse("not json"))

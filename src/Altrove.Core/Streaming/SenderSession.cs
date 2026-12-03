@@ -46,6 +46,9 @@ public sealed class SenderSession : IAsyncDisposable
     /// <summary>Frames waiting to be sent before the queue is thrown away: about 130 ms at 60 fps.</summary>
     internal const int MaxQueuedFrames = 8;
 
+    /// <summary>The same with "Riduci la latenza al minimo": about 50 ms at 60 fps, frames are dropped rather than late.</summary>
+    internal const int LowLatencyQueuedFrames = 3;
+
     /// <summary>Audio packets waiting before the oldest are dropped: about half a second of 10 ms Opus packets.</summary>
     internal const int MaxQueuedAudio = 50;
 
@@ -59,6 +62,7 @@ public sealed class SenderSession : IAsyncDisposable
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     private IEncodedVideoSource? _source;
+    private int _queueLimit = MaxQueuedFrames;
     private bool _waitingForKeyframe;
     private string? _finalMessage;
     private Task? _sendLoop, _receiveLoop, _pingLoop;
@@ -281,10 +285,12 @@ public sealed class SenderSession : IAsyncDisposable
         // A new stream on the same network starts where the old one had settled, not at the top.
         _ceilingKbps = settings.BitrateKbps;
         _adaptive = new AdaptiveBitrate(settings.BitrateKbps, AdaptBitrate ? _adaptive?.CurrentKbps : null);
+        lock (_lock)
+            _queueLimit = settings.LowLatency ? LowLatencyQueuedFrames : MaxQueuedFrames;
         _source = source;
         source.FrameEncoded += OnFrame;
         source.Failed += OnSourceFailed;
-        EnqueueControl(new StartMessage("h264", settings.Width, settings.Height, settings.Fps, mode));
+        EnqueueControl(new StartMessage("h264", settings.Width, settings.Height, settings.Fps, mode, settings.LowLatency ? true : null));
         await source.StartAsync(settings with { BitrateKbps = _adaptive.CurrentKbps }, token);
     }
 
@@ -373,7 +379,7 @@ public sealed class SenderSession : IAsyncDisposable
                 _droppedTotal++;
                 return;
             }
-            if (_video.Count >= MaxQueuedFrames && !frame.IsKeyframe)
+            if (_video.Count >= _queueLimit && !frame.IsKeyframe)
             {
                 // The network is behind: throw the backlog away and restart from a fresh IDR.
                 _overflows++;
@@ -384,7 +390,7 @@ public sealed class SenderSession : IAsyncDisposable
             }
             else
             {
-                if (frame.IsKeyframe && _video.Count >= MaxQueuedFrames)
+                if (frame.IsKeyframe && _video.Count >= _queueLimit)
                 {
                     _droppedTotal += _video.Count;
                     _video.Clear();

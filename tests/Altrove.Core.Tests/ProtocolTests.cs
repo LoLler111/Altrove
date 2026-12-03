@@ -184,6 +184,23 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void Low_latency_rides_on_start_settings_and_configure()
+    {
+        // Absent when off, so receivers before 0.7 see the same start as ever.
+        Assert.DoesNotContain("lowLatency", new StartMessage("h264", 1280, 720, 60, StreamModes.Mirror).ToJson());
+        Assert.Equal("{\"type\":\"start\",\"codec\":\"h264\",\"width\":1280,\"height\":720,\"fps\":60,\"mode\":\"mirror\",\"lowLatency\":true}",
+            new StartMessage("h264", 1280, 720, 60, StreamModes.Mirror, true).ToJson());
+        var start = Assert.IsType<StartMessage>(ControlMessage.Parse(
+            "{\"type\":\"start\",\"codec\":\"h264\",\"width\":1280,\"height\":720,\"fps\":60,\"mode\":\"mirror\"}"));
+        Assert.Null(start.LowLatency);
+        Assert.Equal(new ConfigureMessage(LowLatency: true), ControlMessage.Parse("{\"type\":\"configure\",\"lowLatency\":true}"));
+        var settings = new SettingsMessage(StreamModes.Mirror, null, 1080, 60, 12000,
+            new SettingsChoices([StreamModes.Mirror], [], [0], [60], [12000]), LowLatency: false);
+        Assert.EndsWith("\"lowLatency\":false}", settings.ToJson());
+        Assert.False(Assert.IsType<SettingsMessage>(ControlMessage.Parse(settings.ToJson())).LowLatency);
+    }
+
+    [Fact]
     public void Mouse_and_resolutions_match_the_android_side()
     {
         var move = Assert.IsType<MouseMessage>(ControlMessage.Parse("{\"type\":\"mouse\",\"action\":\"move\",\"dx\":0.0125,\"dy\":-0.004}"));

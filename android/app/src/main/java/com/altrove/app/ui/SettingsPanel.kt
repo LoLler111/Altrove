@@ -158,6 +158,14 @@ fun SettingsPanel(
                 receiver.configure(Configure(bitrateKbps = it))
             }
             Note("Se l'immagine scatta lontano dal router, prova 30 fps o una qualità più bassa.")
+            current.lowLatency?.let { on ->
+                Section("RIDUCI LA LATENZA AL MINIMO")
+                Chips(listOf(true, false), on, enabled, { if (it) "Acceso" else "Spento" }) {
+                    receiver.configure(Configure(lowLatency = it))
+                }
+                Note("Risposta più pronta, come con il cavo: Wi-Fi sempre sveglio, code brevi, encoder più veloce. " +
+                    "L'immagine può essere un po' meno nitida e, se la rete fatica, salta qualche fotogramma.")
+            }
             if (Features.MIC in features) {
                 Section("MICROFONO DEL TABLET")
                 val mic = current.mic

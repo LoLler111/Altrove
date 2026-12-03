@@ -19,6 +19,7 @@ using Altrove.Core.Streaming;
 //          --simulate-failure N  (the next N encoders break after 30 frames: tries the recovery)
 //          --simulate-stall N    (the same, but they go silent instead of failing)
 //          send: --pin 123456 (the PIN the receiver shows the first time)  --adaptive (bitrate follows the network)
+//          record|send: --low-latency ("Riduci la latenza al minimo": fastest preset, one-frame VBV, short queues)
 
 SetProcessDpiAwarenessContext(-4); // per-monitor v2: real pixel sizes
 Console.OutputEncoding = Encoding.UTF8;
@@ -321,7 +322,7 @@ static async Task<int> Record(Options options, MonitorInfo? chosen = null)
     var (width, height) = Altrove.Core.Video.StreamSizing.Fit(monitor.Width, monitor.Height, options.Height * 16 / 9, options.Height);
     if (chosen is not null)
         (width, height) = (monitor.Width & ~1, monitor.Height & ~1);
-    var settings = new EncoderSettings(width, height, options.Fps, options.Kbps);
+    var settings = new EncoderSettings(width, height, options.Fps, options.Kbps, options.LowLatency);
     Console.WriteLine($"Registro {monitor.DisplayName} → {width}×{height} @ {options.Fps} fps, {options.Kbps} kbps, {options.Seconds} s");
 
     var frames = new List<EncodedFrame>();
@@ -515,7 +516,7 @@ static async Task<int> Send(Options options)
     session.KeyReceived += key => Console.WriteLine($"  tasto: {key.ToJson()}");
     Console.WriteLine($"Collegato a {session.Receiver.Name} (schermo {session.Receiver.Display?.Width}×{session.Receiver.Display?.Height})");
     var (width, height) = session.PlanSize(monitor.Width, monitor.Height, options.Height);
-    var settings = new EncoderSettings(width, height, options.Fps, options.Kbps);
+    var settings = new EncoderSettings(width, height, options.Fps, options.Kbps, options.LowLatency);
     var closed = new TaskCompletionSource<string>();
     session.Closed += why => closed.TrySetResult(why);
     session.StatsUpdated += s => Console.WriteLine(
@@ -632,7 +633,7 @@ static string MachineId() => Convert.ToHexString(System.Security.Cryptography.SH
 static extern bool SetProcessDpiAwarenessContext(nint value);
 
 internal sealed record Options(int Seconds, int Fps, int Height, int Kbps, bool Software, int Monitor, string Out, int Port, string? Positional,
-    string? Display = null, int SimulateFailures = 0, bool SimulateStall = false, string? Pin = null, bool Adaptive = false)
+    string? Display = null, int SimulateFailures = 0, bool SimulateStall = false, string? Pin = null, bool Adaptive = false, bool LowLatency = false)
 {
     public static Options Parse(string[] args)
     {
@@ -640,6 +641,7 @@ internal sealed record Options(int Seconds, int Fps, int Height, int Kbps, bool 
         var stall = false;
         var software = false;
         var adaptive = false;
+        var lowLatency = false;
         var output = "altrove-test.h264";
         string? positional = null, display = null, pin = null;
         for (var i = 0; i < args.Length; i++)
@@ -660,10 +662,11 @@ internal sealed record Options(int Seconds, int Fps, int Height, int Kbps, bool 
                 case "--simulate-stall": simulate = int.Parse(Next()); stall = true; break;
                 case "--pin": pin = Next(); break;
                 case "--adaptive": adaptive = true; break;
+                case "--low-latency": lowLatency = true; break;
                 default: positional = args[i]; break;
             }
         }
-        return new Options(seconds, fps, height, kbps, software, monitor, output, port, positional, display, simulate, stall, pin, adaptive);
+        return new Options(seconds, fps, height, kbps, software, monitor, output, port, positional, display, simulate, stall, pin, adaptive, lowLatency);
     }
 }
 

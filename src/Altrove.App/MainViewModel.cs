@@ -90,6 +90,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _sendAudio = _settings.SendAudio;
         _useTabletMic = _settings.UseTabletMic;
         _adaptiveBitrate = _settings.AdaptiveBitrate;
+        _lowLatency = _settings.LowLatency;
         _pairing = new PcPairing(_settings);
         SelectedReceiver = Receivers.FirstOrDefault(r => r.Id == _settings.LastReceiverId);
 
@@ -139,10 +140,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     // ---- Choices changed on the PC during a stream ----
 
     /// <summary>The choices the running stream was started with.</summary>
-    private (string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software)? _applied;
+    private (string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software, bool LowLatency)? _applied;
 
-    private (string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software) CurrentChoices() =>
-        (Selected(ModeChoices), Selected(MonitorChoices)?.DeviceName, Selected(ResolutionChoices), Selected(FpsChoices), Selected(BitrateChoices), SoftwareEncoder);
+    private (string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software, bool LowLatency) CurrentChoices() =>
+        (Selected(ModeChoices), Selected(MonitorChoices)?.DeviceName, Selected(ResolutionChoices), Selected(FpsChoices), Selected(BitrateChoices), SoftwareEncoder, LowLatency);
 
     /// <summary>Settings can be changed while idle and while streaming, not while connecting or reconnecting.</summary>
     public bool CanChangeChoices => State is SessionState.Idle or SessionState.Streaming;
@@ -198,7 +199,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private void RestoreChoices((string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software) choices)
+    private void RestoreChoices((string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software, bool LowLatency) choices)
     {
         Select(ModeChoices, ModeChoices.FirstOrDefault(c => c.Value == choices.Mode));
         Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == choices.Monitor));
@@ -206,6 +207,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == choices.Fps));
         Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == choices.Mbps));
         SoftwareEncoder = choices.Software;
+        LowLatency = choices.LowLatency;
     }
 
     // ---- Updates (Velopack, from the GitHub releases) ----
@@ -407,6 +409,20 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _settings.Save();
         if (_session is { } session)
             session.AdaptBitrate = value;
+    }
+
+    /// <summary>
+    /// "Riduci la latenza al minimo": the encoder's fastest preset with one-frame VBV, a short send queue, and on the
+    /// receiver Wi-Fi kept awake, a short queue and a tighter decoder loop. While streaming it restarts the stream.
+    /// </summary>
+    [ObservableProperty]
+    private bool _lowLatency;
+
+    partial void OnLowLatencyChanged(bool value)
+    {
+        _settings.LowLatency = value;
+        _settings.Save();
+        QueueLocalChange();
     }
 
     /// <summary>The receiver may work the PC by touch (taps become clicks on the streamed screen).</summary>
@@ -1007,7 +1023,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             (width, height) = Altrove.Core.Video.ResolutionPlanner.MirrorSize(target.Width, target.Height, maxW, maxH, w, h, maxHeight);
         }
 
-        var settings = new EncoderSettings(width, height, fps, Selected(BitrateChoices) * 1000);
+        var settings = new EncoderSettings(width, height, fps, Selected(BitrateChoices) * 1000, LowLatency);
         var source = new ScreenVideoSource(target, SoftwareEncoder);
         _source = source;
         string Describe() => extend
@@ -1087,7 +1103,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             scale,
             AudioCodecFor(_session) is null ? null : _audio is not null,
             AllowTouch,
-            UsbIpSetup.IsInstalled ? _mic is not null : null);
+            UsbIpSetup.IsInstalled ? _mic is not null : null,
+            LowLatency);
     }
 
     /// <summary>The receiver asked for other settings: apply them to the running stream, or put the old ones back.</summary>
@@ -1103,7 +1120,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (_session is not { } session || State != SessionState.Streaming)
                 return;
             var before = (Mode: Selected(ModeChoices), Monitor: Selected(MonitorChoices), Height: Selected(ResolutionChoices),
-                Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices));
+                Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices), LowLatency);
 
             string? notice = null;
             if (request.Mode is { } mode && mode != before.Mode)
@@ -1139,8 +1156,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (request.BitrateKbps is { } kbps)
                 Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value * 1000 == kbps) ?? BitrateChoices.First(c => c.IsSelected));
 
+            if (request.LowLatency is { } wantLowLatency)
+                LowLatency = wantLowLatency; // OnLowLatencyChanged saves it; the restart below applies it
+
             var after = (Mode: Selected(ModeChoices), Monitor: Selected(MonitorChoices), Height: Selected(ResolutionChoices),
-                Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices));
+                Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices), LowLatency);
             // Sound on or off changes nothing else.
             if (request.Audio is { } wantAudio)
                 SendAudio = wantAudio; // OnSendAudioChanged turns it on or off
@@ -1166,6 +1186,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 SelectHeight(before.Height);
                 Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == before.Fps));
                 Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == before.Mbps));
+                LowLatency = before.LowLatency;
                 SaveChoices();
                 await StartStreamAsync(session, CancellationToken.None);
                 session.SendSettings(CurrentSettings($"Non sono riuscito a cambiare: {ex.Message}"));
