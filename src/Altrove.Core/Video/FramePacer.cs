@@ -31,6 +31,9 @@ public sealed class FramePacer
     /// </summary>
     public static TimeSpan CaptureInterval(int fps) => TimeSpan.FromSeconds(0.45 / fps);
 
+    /// <summary>The time the next frame is due on the grid (it is accepted from a quarter of a period before).</summary>
+    public long NextDue => _nextDue;
+
     /// <summary>True when the frame captured at <paramref name="now"/> should be encoded.</summary>
     public bool ShouldAccept(long now)
     {

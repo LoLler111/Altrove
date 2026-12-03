@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Altrove.Core.Streaming;
@@ -34,7 +34,11 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
     private ScreenCapture? _capture;
     private INv12Converter? _converter;
     private H264Encoder? _encoder;
-    private FramePacer? _pacer;
+    private FrameScheduler? _scheduler;
+    private Timer? _wakeTimer;
+    // Copy of the newest captured frame the pacer held back (the capture texture is only valid in the callback).
+    private ID3D11Texture2D? _held;
+    private bool _heldValid;
     private volatile bool _disposed;
     private int _recovering;
     private int _recoveries;
@@ -89,7 +93,10 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
 
             // Windows delivers frames on the monitor's vsync (90, 120, 144 Hz…): it is asked for more than the
             // target and the pacer keeps the right share. A minimum interval of exactly 1/fps gave 40 fps on 120 Hz.
-            _pacer = new FramePacer(settings.Fps, Stopwatch.Frequency);
+            // A frame turned down for coming early still goes out at its slot if the screen then stays still.
+            var scheduler = new FrameScheduler(settings.Fps, Stopwatch.Frequency);
+            _scheduler = scheduler;
+            _wakeTimer = new Timer(OnWake, scheduler, Timeout.Infinite, Timeout.Infinite);
             _stallFrames = Math.Max(30, settings.Fps * 2);
             _capture = new ScreenCapture(device, _monitor);
             _capture.SetMinimumInterval(FramePacer.CaptureInterval(settings.Fps));
@@ -114,9 +121,15 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
             capture.FrameArrived -= OnFrame;
             capture.Dispose();
         }
+        _wakeTimer?.Dispose();
+        _wakeTimer = null;
         // …then wait for the one in flight, then tear down what it uses.
         lock (_frameLock)
         {
+            _scheduler = null;
+            _held?.Dispose();
+            _held = null;
+            _heldValid = false;
             _encoder?.Dispose();
             _converter?.Dispose();
             _device?.Dispose();
@@ -140,33 +153,115 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
         Interlocked.Increment(ref _captured);
         lock (_frameLock)
         {
-            if (_disposed || _converter is not { } converter || _encoder is not { } encoder || _pacer is not { } pacer)
+            if (_disposed || _scheduler is not { } scheduler || _device is not { } device)
                 return;
             var now = _clock.ElapsedTicks;
-            if (!pacer.ShouldAccept(now))
-                return;
-            Interlocked.Increment(ref _submitted);
-            Nv12Frame frame;
-            try
-            {
-                var desc = texture.Description;
-                frame = converter.Convert(texture, (int)desc.Width, (int)desc.Height);
-            }
-            catch (Exception ex) when (ex is SharpGen.Runtime.SharpGenException or COMException or InvalidOperationException)
-            {
-                OnFailure(ex, null, converter);
-                return;
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-            // Media Foundation counts in 100 ns units.
-            encoder.Submit(frame, (long)(now * (10_000_000.0 / Stopwatch.Frequency)));
-            if (encoder.FramesWithoutOutput > _stallFrames)
-                OnFailure(new TimeoutException($"{encoder.Name} non produce più video: {encoder.FramesWithoutOutput} fotogrammi senza uscita."), encoder, null);
+            if (scheduler.OnCaptured(now) == CapturedFrameAction.Encode)
+                Encode(texture, now);
+            else
+                Hold(device, texture);
+            ArmWake(scheduler, now);
         }
     }
+
+    /// <summary>Converts a frame and hands it to the encoder. Caller holds <see cref="_frameLock"/>.</summary>
+    private void Encode(ID3D11Texture2D texture, long now)
+    {
+        if (_converter is not { } converter || _encoder is not { } encoder)
+            return;
+        Interlocked.Increment(ref _submitted);
+        Nv12Frame frame;
+        try
+        {
+            var desc = texture.Description;
+            frame = converter.Convert(texture, (int)desc.Width, (int)desc.Height);
+        }
+        catch (Exception ex) when (ex is SharpGen.Runtime.SharpGenException or COMException or InvalidOperationException)
+        {
+            OnFailure(ex, null, converter);
+            return;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        encoder.Submit(frame, ToMediaTime(now));
+        if (encoder.FramesWithoutOutput > _stallFrames)
+            OnFailure(new TimeoutException($"{encoder.Name} non produce più video: {encoder.FramesWithoutOutput} fotogrammi senza uscita."), encoder, null);
+    }
+
+    /// <summary>Keeps a copy of a frame the pacer held back, on the GPU. Caller holds <see cref="_frameLock"/>.</summary>
+    private void Hold(GraphicsDevice device, ID3D11Texture2D texture)
+    {
+        _heldValid = false;
+        try
+        {
+            var desc = texture.Description;
+            if (_held is null || _held.Description.Width != desc.Width || _held.Description.Height != desc.Height || _held.Description.Format != desc.Format)
+            {
+                _held?.Dispose();
+                _held = null;
+                _held = device.Device.CreateTexture2D(new Texture2DDescription
+                {
+                    Width = desc.Width,
+                    Height = desc.Height,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = desc.Format,
+                    SampleDescription = new Vortice.DXGI.SampleDescription(1, 0),
+                    Usage = ResourceUsage.Default,
+                });
+            }
+            device.Context.CopyResource(_held, texture);
+            _heldValid = true;
+        }
+        catch (Exception ex) when (ex is SharpGen.Runtime.SharpGenException or COMException)
+        {
+            // Without the copy that frame is lost, as before; the next change sends a new one.
+        }
+    }
+
+    /// <summary>The held frame's slot came, or one more copy of the newest picture is due (see <see cref="FrameScheduler"/>).</summary>
+    private void OnWake(object? state)
+    {
+        lock (_frameLock)
+        {
+            // A timer of a pipeline already rebuilt, or torn down.
+            if (_disposed || _scheduler is not { } scheduler || !ReferenceEquals(state, scheduler))
+                return;
+            var now = _clock.ElapsedTicks;
+            switch (scheduler.OnWake(now))
+            {
+                case WakeAction.EncodeHeld when _heldValid && _held is { } held:
+                    _heldValid = false;
+                    Encode(held, now);
+                    break;
+                case WakeAction.Repeat:
+                    _encoder?.Repeat(ToMediaTime(now));
+                    break;
+            }
+            ArmWake(scheduler, now);
+        }
+    }
+
+    private void ArmWake(FrameScheduler scheduler, long now)
+    {
+        if (_wakeTimer is not { } timer)
+            return;
+        try
+        {
+            if (scheduler.NextWake is { } wake)
+                timer.Change(Math.Max(1, (long)Math.Ceiling((wake - now) * 1000.0 / Stopwatch.Frequency)), Timeout.Infinite);
+            else
+                timer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    // Media Foundation counts in 100 ns units.
+    private static long ToMediaTime(long stopwatchTicks) => (long)(stopwatchTicks * (10_000_000.0 / Stopwatch.Frequency));
 
     // About two seconds of a changing screen with nothing coming out: the encoder went silent.
     private int _stallFrames = int.MaxValue;

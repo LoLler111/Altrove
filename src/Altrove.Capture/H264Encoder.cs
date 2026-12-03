@@ -484,10 +484,17 @@ public sealed class H264Encoder : IDisposable
     {
         _keyframeRequested = true;
         // A still screen sends no new frames: wake the encoder so it re-encodes the last one.
+        Repeat();
+    }
+
+    /// <summary>Encodes the last frame once more, unless a newer one is already waiting.</summary>
+    /// <param name="time100ns">Its timestamp; by default just after the last one.</param>
+    public void Repeat(long? time100ns = null)
+    {
         lock (_slotLock)
         {
             if (_pending is null && _last is { } last)
-                _pending = (last.Frame, Math.Max(last.Time, _lastSubmittedTime) + 1);
+                _pending = (last.Frame, Math.Max(time100ns ?? 0, Math.Max(last.Time, _lastSubmittedTime) + 1));
         }
         if (_frameReady.CurrentCount == 0)
         {

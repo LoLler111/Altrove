@@ -13,6 +13,11 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 - Cadenza: Windows consegna i fotogrammi al ritmo del monitor (90/120/144 Hz). `Core/Video/FramePacer` (testato) tiene una
   griglia fissa a 1/fps con tolleranza di un quarto di periodo, e a WGC si chiede un intervallo minimo di 0,45/fps.
   Con un intervallo di esattamente 1/60 s un portatile a 120 Hz saltava un vsync ogni tanto e usciva a ~40 fps.
+  Il pacer scarta un fotogramma su due a 120 Hz: se lo scartato era l'ultimo prima che lo schermo si fermasse, il tablet
+  restava indietro finché qualcosa non cambiava (il menu del tasto destro compariva solo muovendo il mouse).
+  `Core/Video/FrameScheduler` (testato) lo tiene (copia GPU in `ScreenVideoSource`) e lo manda mezzo periodo dopo il suo
+  turno se non ne arriva uno nuovo; dopo l'ultimo cambiamento ripete 2 volte l'ultima immagine (`H264Encoder.Repeat`),
+  per i decoder che trattengono un fotogramma finché non arriva il successivo.
 - Estendi: `VirtualDisplay/` comanda il Virtual Display Driver (`third_party/`, file firmati: non modificarli,
   sono binari in git). Il driver non scende sotto 1 monitor: il monitor non si elimina, si stacca dal desktop
   (`DisplaySettings.Detach`). `RELOAD_DRIVER` rilegge `vdd_settings.xml` al volo; la pipe accetta comandi ma non risponde.
