@@ -41,6 +41,10 @@
                 <TextBlock Text="{Binding UpdateStatus}" Foreground="{StaticResource TextDimBrush}" FontSize="11.5"
                            HorizontalAlignment="Right" Margin="0,2,2,0" TextWrapping="Wrap" MaxWidth="320" TextAlignment="Right"
                            Visibility="{Binding HasUpdateStatus, Converter={StaticResource Visible}}" />
+                <TextBlock FontSize="11.5" HorizontalAlignment="Right" Margin="0,2,2,0"
+                           Visibility="{Binding CanCheckForUpdates, Converter={StaticResource Visible}}">
+                    <Hyperlink Command="{Binding CheckForUpdatesNowCommand}" Foreground="{StaticResource AccentBrush}">Controlla aggiornamenti</Hyperlink>
+                </TextBlock>
             </StackPanel>
             <StackPanel Orientation="Horizontal">
                 <Image Source="Assets/Altrove-64.png" Width="44" Height="44" Margin="0,0,12,0" VerticalAlignment="Center"

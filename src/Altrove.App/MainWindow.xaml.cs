@@ -22,6 +22,13 @@ public partial class MainWindow : Window
         {
             if (e.PropertyName is nameof(MainViewModel.State) or nameof(MainViewModel.Status))
                 _tray.Text = _model.TrayText;
+            if (e.PropertyName is nameof(MainViewModel.UpdateReadyVersion) && _model.IsUpdateReady)
+            {
+                // Altrove may sit in the notification area for days: offer the update there too.
+                _tray.OfferUpdate(_model.UpdateLabel, () => _model.RestartToUpdateCommand.Execute(null));
+                if (!IsVisible)
+                    _tray.Notify($"Altrove {_model.UpdateReadyVersion} è pronto", "Tasto destro sull'icona → «" + _model.UpdateLabel + "», oppure si installa quando esci.");
+            }
         };
         // Logging off or shutting down: really close.
         Application.Current.SessionEnding += (_, _) => _exiting = true;
@@ -36,6 +43,7 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
         Activate();
+        _model.CheckForUpdatesIfStale();
     }
 
     /// <summary>The menu's «Esci», or an update that restarts the app: closes for real.</summary>

@@ -232,14 +232,24 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public bool HasUpdateStatus => UpdateStatus is not null;
 
-    // Left in the notification area for days, Altrove still looks for updates now and then.
-    private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(6);
+    /// <summary>The «Controlla aggiornamenti» link: an installed copy, nothing downloaded yet, no check running.</summary>
+    [ObservableProperty]
+    private bool _canCheckForUpdates;
 
-    /// <summary>Downloads a newer release after start-up and then every few hours, saying each step under the version.</summary>
+    // Since X only hides the window Altrove stays open for days: it looks every hour, and when the window comes
+    // back from the notification area if the last look is older than a few minutes. Once every 6 hours left a
+    // release unseen for most of a day (0.6.1).
+    private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(1);
+    private static readonly TimeSpan UpdateCheckOnShow = TimeSpan.FromMinutes(15);
+    private DateTime _lastUpdateCheck = DateTime.MinValue;
+    private bool _checkingForUpdates;
+
+    /// <summary>Downloads a newer release after start-up and then every hour, saying each step under the version.</summary>
     private async Task CheckForUpdatesInBackgroundAsync()
     {
         if (!_updates.CanUpdate)
             return; // a build folder or the test zip: never updates itself
+        CanCheckForUpdates = true;
         while (UpdateReadyVersion is null)
         {
             await CheckForUpdatesOnceAsync();
@@ -248,7 +258,36 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    [RelayCommand]
+    private Task CheckForUpdatesNow() => CheckForUpdatesOnceAsync();
+
+    /// <summary>The window came back from the notification area: look again if the last look is old.</summary>
+    public void CheckForUpdatesIfStale()
+    {
+        if (_updates.CanUpdate && DateTime.Now - _lastUpdateCheck > UpdateCheckOnShow)
+            _ = CheckForUpdatesOnceAsync();
+    }
+
+    /// <summary>One look (and download), on the UI thread; a look already running is not started twice.</summary>
     private async Task CheckForUpdatesOnceAsync()
+    {
+        if (_checkingForUpdates || UpdateReadyVersion is not null || !_updates.CanUpdate)
+            return;
+        _checkingForUpdates = true;
+        CanCheckForUpdates = false;
+        _lastUpdateCheck = DateTime.Now;
+        try
+        {
+            await CheckAndDownloadAsync();
+        }
+        finally
+        {
+            _checkingForUpdates = false;
+            CanCheckForUpdates = UpdateReadyVersion is null;
+        }
+    }
+
+    private async Task CheckAndDownloadAsync()
     {
         void Say(string? text) => Application.Current?.Dispatcher.BeginInvoke(() => UpdateStatus = text);
         Say("Controllo aggiornamenti…");

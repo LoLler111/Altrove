@@ -11,6 +11,7 @@ internal sealed class TrayIcon : IDisposable
 {
     private readonly Forms.NotifyIcon _icon;
     private readonly System.Drawing.Icon _image;
+    private Forms.ToolStripMenuItem? _update;
 
     public TrayIcon(Action open, Action exit)
     {
@@ -36,6 +37,22 @@ internal sealed class TrayIcon : IDisposable
     }
 
     public void Notify(string title, string text) => _icon.ShowBalloonTip(5000, title, text, Forms.ToolTipIcon.None);
+
+    /// <summary>A first menu item that installs the downloaded update (e.g. «Aggiorna alla 0.6.2»).</summary>
+    public void OfferUpdate(string label, Action apply)
+    {
+        var menu = _icon.ContextMenuStrip!;
+        if (_update is null)
+        {
+            _update = new Forms.ToolStripMenuItem(label, null, (_, _) => apply()) { Font = new System.Drawing.Font(menu.Font, System.Drawing.FontStyle.Bold) };
+            menu.Items.Insert(0, _update);
+            menu.Items.Insert(1, new Forms.ToolStripSeparator());
+        }
+        else
+        {
+            _update.Text = label;
+        }
+    }
 
     public void Dispose()
     {
