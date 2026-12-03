@@ -42,8 +42,11 @@ public sealed class UpdateService
     /// <summary>The version downloaded and waiting to be installed, if any.</summary>
     public string? ReadyVersion => _downloaded?.TargetFullRelease.Version.ToString();
 
-    /// <summary>Downloads the newest release if there is one; returns its version, or null when up to date.</summary>
-    public async Task<string?> DownloadLatestAsync()
+    /// <summary>
+    /// Downloads the newest release if there is one; returns its version, or null when up to date. <paramref name="found"/>
+    /// hears the new version before the download starts, <paramref name="progress"/> the download in percent.
+    /// </summary>
+    public async Task<string?> DownloadLatestAsync(Action<string>? found = null, Action<int>? progress = null)
     {
         if (_manager is not { IsInstalled: true } manager)
             return null;
@@ -52,7 +55,8 @@ public sealed class UpdateService
         var update = await manager.CheckForUpdatesAsync().ConfigureAwait(false);
         if (update is null)
             return null;
-        await manager.DownloadUpdatesAsync(update).ConfigureAwait(false);
+        found?.Invoke(update.TargetFullRelease.Version.ToString());
+        await manager.DownloadUpdatesAsync(update, progress).ConfigureAwait(false);
         _downloaded = update;
         return ReadyVersion;
     }

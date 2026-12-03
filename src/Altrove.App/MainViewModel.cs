@@ -225,17 +225,65 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public bool IsUpdateReady => UpdateReadyVersion is not null;
     public string UpdateLabel => $"Aggiorna alla {UpdateReadyVersion}";
 
-    /// <summary>Quietly downloads a newer release after start-up; offline or GitHub busy: nothing happens.</summary>
+    /// <summary>What the update in the background is doing, under the version; null when there is nothing to say.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasUpdateStatus))]
+    private string? _updateStatus;
+
+    public bool HasUpdateStatus => UpdateStatus is not null;
+
+    // Left in the notification area for days, Altrove still looks for updates now and then.
+    private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(6);
+
+    /// <summary>Downloads a newer release after start-up and then every few hours, saying each step under the version.</summary>
     private async Task CheckForUpdatesInBackgroundAsync()
     {
+        if (!_updates.CanUpdate)
+            return; // a build folder or the test zip: never updates itself
+        while (UpdateReadyVersion is null)
+        {
+            await CheckForUpdatesOnceAsync();
+            if (UpdateReadyVersion is null)
+                await Task.Delay(UpdateCheckInterval);
+        }
+    }
+
+    private async Task CheckForUpdatesOnceAsync()
+    {
+        void Say(string? text) => Application.Current?.Dispatcher.BeginInvoke(() => UpdateStatus = text);
+        Say("Controllo aggiornamenti…");
         try
         {
-            var version = await _updates.DownloadLatestAsync();
-            Application.Current?.Dispatcher.BeginInvoke(() => UpdateReadyVersion = version);
+            var newVersion = "";
+            var lastPercent = -1;
+            var version = await _updates.DownloadLatestAsync(
+                found =>
+                {
+                    newVersion = found;
+                    Say($"Trovata la {found}: la scarico…");
+                },
+                percent =>
+                {
+                    if (percent == lastPercent)
+                        return;
+                    lastPercent = percent;
+                    Say($"Scarico la {newVersion}… {percent}%");
+                });
+            if (version is null)
+            {
+                Say($"È l'ultima versione (controllato alle {DateTime.Now:HH:mm}).");
+                return;
+            }
+            await (Application.Current?.Dispatcher.InvokeAsync(() =>
+            {
+                UpdateReadyVersion = version;
+                UpdateStatus = $"La {version} è scaricata: si installa quando esci da Altrove.";
+            }).Task ?? Task.CompletedTask);
         }
         catch (Exception ex)
         {
             App.Log($"Controllo aggiornamenti non riuscito: {ex.Message}");
+            Say($"Controllo aggiornamenti non riuscito: riprovo più tardi.");
         }
     }
 
@@ -316,6 +364,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _softwareEncoder;
 
     public bool IsIdle => State == SessionState.Idle;
+
+    /// <summary>The notification area icon's tooltip.</summary>
+    public string TrayText => State == SessionState.Idle ? "Altrove" : $"Altrove – {Status}";
+
+    /// <summary>True the first time only: then the window says once that X leaves Altrove running.</summary>
+    public bool TakeTrayHint()
+    {
+        if (_settings.TrayHintShown)
+            return false;
+        _settings.TrayHintShown = true;
+        _settings.Save();
+        return true;
+    }
 
     /// <summary>Estendi chosen: the screen row does not apply, a new monitor of the receiver's size is made.</summary>
     public bool IsExtend => Selected(ModeChoices) == StreamModes.Extend;

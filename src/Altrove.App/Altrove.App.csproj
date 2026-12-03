@@ -5,6 +5,10 @@
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF>
+    <!-- Only for the notification area icon (NotifyIcon): WPF has none. -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- WPF owns the DPI awareness (app.manifest), not Windows Forms. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <AssemblyName>Altrove</AssemblyName>
     <RootNamespace>Altrove.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -17,6 +21,12 @@
   <ItemGroup>
     <Resource Include="Assets\Altrove.ico" />
     <Resource Include="Assets\Altrove-64.png" />
+  </ItemGroup>
+
+  <!-- Windows Forms names (Application, MessageBox, Point…) would clash with WPF's: spelled out where used. -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
   </ItemGroup>
 
   <ItemGroup>

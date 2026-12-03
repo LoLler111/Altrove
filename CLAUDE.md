@@ -38,6 +38,9 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   a 250 e 750 ms e manda `textInput`; Android apre `KeyboardBar` e la richiude solo se l'aveva aperta da sé (`ReceiverScreen`).
   Chrome accende il suo albero di accessibilità solo alla prima domanda: il primo tocco in una pagina può non bastare.
 - `ScreenVideoSource`: il fotogramma in conversione e lo smontaggio sono esclusivi (`_frameLock`).
+- Area di notifica: la X nasconde la finestra (`MainWindow.OnClosing`), si esce da `TrayIcon` → Esci (NotifyIcon di
+  Windows Forms: `UseWindowsForms` solo per questo, senza i suoi using globali). `SingleInstance`: una seconda copia
+  di Altrove.exe fa riapparire la finestra della prima ed esce (non per gli aiutanti `--install-*`).
 - Bitrate adattivo: `Core/Streaming/AdaptiveBitrate` (logica pura, testata) decide ogni secondo nel ciclo dei ping di
   `SenderSession` (coda piena o RTT molto sopra il minimo → giù di un terzo; 5 s buoni → su); `H264Encoder.SetBitrate`
   lo applica con ICodecAPI sul thread dell'encoder prima del fotogramma successivo. Sul fisso va ancora verificato che
@@ -79,7 +82,8 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   (`gh api -X POST repos/LoLler111/Altrove/actions/workflows/release.yml/dispatches -f ref=main`), che prende la
   versione da `version.txt` e crea il tag su quel commit prima di pubblicare.
 - Windows: Velopack (`Program.Main` → `VelopackApp.Build().Run()`, `UpdateService`). Si aggiorna solo se installato
-  con Setup.exe o dallo zip Portable. Prova locale: `ALTROVE_UPDATE_SOURCE=<cartella di artifacts\releases>`.
+  con Setup.exe o dallo zip Portable. Controlla all'avvio e ogni 6 ore; i passi (controllo, download in %, pronta) sono scritti
+  sotto la versione (`MainViewModel.UpdateStatus`). Prova locale: `ALTROVE_UPDATE_SOURCE=<cartella di artifacts\releases>`.
 - Android: pacchetto `com.altrove.app` (definitivo). `update/UpdateController` legge `releases/latest` di GitHub,
   scarica l'APK e apre l'installer. All'avvio controlla da solo; «Controlla aggiornamenti» (`ui/UpdateBanner.kt` → `UpdateSection`,
   nel pannello e nella schermata d'attesa) controlla subito e, se l'installazione fallisce, apre l'APK nel browser. Chiave in `~/.altrove` (o variabili `ALTROVE_KEYSTORE*` in CI): senza, l'APK di

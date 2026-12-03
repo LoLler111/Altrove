@@ -35,9 +35,12 @@
             <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" HorizontalAlignment="Right">
                 <Button Style="{StaticResource AccentButton}" Content="{Binding UpdateLabel}" Command="{Binding RestartToUpdateCommand}"
                         Visibility="{Binding IsUpdateReady, Converter={StaticResource Visible}}"
-                        ToolTip="Chiude Altrove, installa la nuova versione e la riapre. Altrimenti si installa da sola alla chiusura." />
+                        ToolTip="Chiude Altrove, installa la nuova versione e la riapre. Altrimenti si installa da sola quando esci (tasto destro sull'icona vicino all'orologio → Esci)." />
                 <TextBlock Text="{Binding AppVersion}" Foreground="{StaticResource TextDimBrush}" FontSize="11.5"
                            HorizontalAlignment="Right" Margin="0,4,2,0" />
+                <TextBlock Text="{Binding UpdateStatus}" Foreground="{StaticResource TextDimBrush}" FontSize="11.5"
+                           HorizontalAlignment="Right" Margin="0,2,2,0" TextWrapping="Wrap" MaxWidth="320" TextAlignment="Right"
+                           Visibility="{Binding HasUpdateStatus, Converter={StaticResource Visible}}" />
             </StackPanel>
             <StackPanel Orientation="Horizontal">
                 <Image Source="Assets/Altrove-64.png" Width="44" Height="44" Margin="0,0,12,0" VerticalAlignment="Center"
