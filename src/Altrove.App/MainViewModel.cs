@@ -55,14 +55,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         // A virtual monitor left on the desktop by a crash: take it off before anything else, unless it is the
         // only screen Windows has (no monitor plugged in or turned on): that one stays, to be duplicated.
-        try
-        {
-            if (Monitors.List().Any(m => !m.IsVirtual))
-                VirtualMonitor.Detach();
-        }
-        catch (InvalidOperationException)
-        {
-        }
+        DetachStrayVirtualMonitor();
 
         RefreshMonitors();
         // Altrove lives on in the notification area: screens plugged in, unplugged or turned on later must show up.
@@ -148,9 +141,26 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             // While streaming the list stays as it is: Estendi's own monitor comes and goes, and a change of
             // screen goes through the choices like any other.
-            if (State == SessionState.Idle)
-                RefreshMonitors();
+            if (State != SessionState.Idle)
+                return;
+            // The virtual monitor is there only while Estendi streams. Windows can put it back by itself, e.g.
+            // when a monitor wakes up and it restores the layout it remembers with all screens extended.
+            DetachStrayVirtualMonitor();
+            RefreshMonitors();
         });
+
+    private static void DetachStrayVirtualMonitor()
+    {
+        try
+        {
+            if (VirtualMonitor.Detach())
+                App.Log("Schermo virtuale staccato: c'era senza Estendi.");
+        }
+        catch (InvalidOperationException ex)
+        {
+            App.Log($"Schermo virtuale non staccato: {ex.Message}");
+        }
+    }
 
     /// <summary>
     /// Reads the screens again, keeping the chosen one if it is still there. The virtual monitor is Estendi's
@@ -174,6 +184,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         App.Log(monitors.Count == 0
             ? "Windows non elenca nessuno schermo."
             : $"Schermi: {string.Join("; ", monitors.Select(m => $"{m.DeviceName} {m.DisplayName}"))}.");
+        App.Log("Uscite video: " + string.Join("; ", DisplaySettings.List().Where(d => d.MonitorId.Length > 0)
+            .Select(d => $"{d.Name} {d.AdapterId} {d.MonitorId}{(d.AttachedToDesktop ? " (sul desktop)" : "")}")));
         MonitorChoices.Clear();
         foreach (var monitor in monitors)
             MonitorChoices.Add(new Choice<MonitorInfo> { Label = monitor.DisplayName, Value = monitor });
@@ -1059,11 +1071,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             var chosen = Selected(MonitorChoices)
                 ?? throw new InvalidOperationException("Windows non vede nessuno schermo da duplicare.");
-            if (_virtualAttached)
-            {
-                _virtualAttached = false;
-                VirtualMonitor.Detach();
-            }
+            // Duplica never has the virtual monitor on the desktop, whoever put it there.
+            _virtualAttached = false;
+            VirtualMonitor.Detach();
             // Monitor handles do not survive a change of the desktop layout: look the screen up again.
             target = Monitors.List().FirstOrDefault(m => m.DeviceName.Equals(chosen.DeviceName, StringComparison.OrdinalIgnoreCase)) ?? chosen;
             var (w, h, maxW, maxH) = ReceiverLimits(session);
@@ -1326,7 +1336,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _streamTarget = null;
         if (source is not null)
             await source.DisposeAsync();
-        if (_virtualAttached && !keepVirtualMonitor)
+        // Not only the one this stream attached: the virtual monitor is there only while Estendi streams.
+        if (!keepVirtualMonitor && (_virtualAttached || VirtualMonitor.FindDevice() is { AttachedToDesktop: true }))
         {
             _virtualAttached = false;
             try

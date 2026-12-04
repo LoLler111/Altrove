@@ -28,7 +28,7 @@ public static class Monitors
             return true;
         }, IntPtr.Zero);
 
-        var virtualName = VirtualDisplay.VirtualMonitor.FindDevice()?.Name;
+        var virtualNames = VirtualDisplay.VirtualMonitor.FindDevices().Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return found
             .OrderByDescending(m => (m.Info.Flags & PrimaryFlag) != 0)
             .ThenBy(m => m.Info.Monitor.Left)
@@ -42,7 +42,7 @@ public static class Monitors
                 m.Info.Monitor.Bottom - m.Info.Monitor.Top,
                 (m.Info.Flags & PrimaryFlag) != 0,
                 i + 1,
-                string.Equals(m.Info.Device, virtualName, StringComparison.OrdinalIgnoreCase)))
+                virtualNames.Contains(m.Info.Device)))
             .ToList();
     }
 }

@@ -8,7 +8,8 @@ namespace Altrove.Capture.VirtualDisplay;
 /// </summary>
 public static class DisplaySettings
 {
-    public sealed record Device(string Name, string AdapterString, string MonitorId, bool AttachedToDesktop);
+    /// <param name="AdapterId">The PnP hardware id of the adapter behind this output, e.g. PCI\VEN_1002… or Root\MttVDD.</param>
+    public sealed record Device(string Name, string AdapterString, string MonitorId, bool AttachedToDesktop, string AdapterId = "");
 
     public static IReadOnlyList<Device> List()
     {
@@ -18,9 +19,22 @@ public static class DisplaySettings
             var adapter = new DisplayDevice { Size = Marshal.SizeOf<DisplayDevice>() };
             if (!EnumDisplayDevicesW(null, i, ref adapter, 0))
                 break;
-            var monitor = new DisplayDevice { Size = Marshal.SizeOf<DisplayDevice>() };
-            var monitorId = EnumDisplayDevicesW(adapter.DeviceName, 0, ref monitor, 0) ? monitor.DeviceId : "";
-            result.Add(new Device(adapter.DeviceName, adapter.DeviceString, monitorId, (adapter.StateFlags & AttachedToDesktopFlag) != 0));
+            // The active monitor of this output, else the first one listed.
+            string? monitorId = null;
+            for (uint j = 0; ; j++)
+            {
+                var monitor = new DisplayDevice { Size = Marshal.SizeOf<DisplayDevice>() };
+                if (!EnumDisplayDevicesW(adapter.DeviceName, j, ref monitor, 0))
+                    break;
+                if ((monitor.StateFlags & MonitorActiveFlag) != 0)
+                {
+                    monitorId = monitor.DeviceId;
+                    break;
+                }
+                monitorId ??= monitor.DeviceId;
+            }
+            result.Add(new Device(adapter.DeviceName, adapter.DeviceString, monitorId ?? "",
+                (adapter.StateFlags & AttachedToDesktopFlag) != 0, adapter.DeviceId ?? ""));
         }
         return result;
     }
@@ -71,7 +85,7 @@ public static class DisplaySettings
             throw new InvalidOperationException($"Windows non ha applicato le impostazioni dello schermo (codice {result}).");
     }
 
-    private const int AttachedToDesktopFlag = 0x1;
+    private const int AttachedToDesktopFlag = 0x1, MonitorActiveFlag = 0x1;
     private const int EnumCurrentSettings = -1;
     private const uint DmPosition = 0x20, DmPelsWidth = 0x80000, DmPelsHeight = 0x100000, DmDisplayFrequency = 0x400000;
     private const uint CdsUpdateRegistry = 0x1, CdsNoReset = 0x10000000;

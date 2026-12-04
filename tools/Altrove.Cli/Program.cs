@@ -445,7 +445,7 @@ static int VddDetach()
 static int Vdd(Options options)
 {
     foreach (var device in Altrove.Capture.VirtualDisplay.DisplaySettings.List())
-        Console.WriteLine($"  {device.Name} | {device.AdapterString} | {device.MonitorId} | sul desktop: {device.AttachedToDesktop}");
+        Console.WriteLine($"  {device.Name} | {device.AdapterString} | {device.AdapterId} | {device.MonitorId} | sul desktop: {device.AttachedToDesktop}");
     var installed = Altrove.Capture.VirtualDisplay.DriverInstaller.IsInstalled();
     Console.WriteLine($"Driver installato: {installed}");
     var command = options.Positional ?? "PING";

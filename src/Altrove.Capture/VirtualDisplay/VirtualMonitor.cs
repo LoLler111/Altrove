@@ -8,7 +8,9 @@ namespace Altrove.Capture.VirtualDisplay;
 /// </summary>
 public static class VirtualMonitor
 {
-    // The driver's monitors report this EDID manufacturer/product ("Generic Monitor (VDD by MTT)").
+    // The driver's adapter is the root device it was installed as; its monitors report this EDID
+    // manufacturer/product ("Generic Monitor (VDD by MTT)").
+    private const string AdapterIdMarker = "MttVDD";
     private const string MonitorIdMarker = "MTT1337";
 
     public static bool IsDriverInstalled => DriverInstaller.IsInstalled();
@@ -19,13 +21,35 @@ public static class VirtualMonitor
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
 
-    /// <summary>The display device the virtual monitor hangs off, attached or not; null if the driver is not running.</summary>
-    public static DisplaySettings.Device? FindDevice() =>
-        DisplaySettings.List().FirstOrDefault(d => d.MonitorId.Contains(MonitorIdMarker, StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// Every output of the driver, attached or not. By the adapter's hardware id: the monitor id alone can be
+    /// listed under an output that is not the driver's (a GPU's screen taken for the virtual one, then the list of
+    /// screens to duplicate came out empty and the virtual monitor was never taken off). Falls back to the monitor
+    /// id where Windows does not give the adapter's id.
+    /// </summary>
+    public static IReadOnlyList<DisplaySettings.Device> FindDevices(IReadOnlyList<DisplaySettings.Device>? all = null)
+    {
+        all ??= DisplaySettings.List();
+        var byAdapter = all.Where(d => d.AdapterId.Contains(AdapterIdMarker, StringComparison.OrdinalIgnoreCase)).ToList();
+        return byAdapter.Count > 0
+            ? byAdapter
+            : all.Where(d => d.MonitorId.Contains(MonitorIdMarker, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>
+    /// The display device the virtual monitor hangs off: the one on the desktop, else the one with the driver's
+    /// monitor; null if the driver is not running.
+    /// </summary>
+    public static DisplaySettings.Device? FindDevice()
+    {
+        var devices = FindDevices();
+        return devices.FirstOrDefault(d => d.AttachedToDesktop)
+            ?? devices.FirstOrDefault(d => d.MonitorId.Contains(MonitorIdMarker, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>True for a display device name that belongs to the virtual monitor.</summary>
     public static bool IsVirtual(string deviceName) =>
-        FindDevice() is { } device && device.Name.Equals(deviceName, StringComparison.OrdinalIgnoreCase);
+        FindDevices().Any(d => d.Name.Equals(deviceName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The virtual monitor's mode for a receiver: its screen in landscape, shrunk to the user's limit and
@@ -78,11 +102,19 @@ public static class VirtualMonitor
         throw new InvalidOperationException($"Windows non ha attivato lo schermo virtuale a {mode.Width}×{mode.Height}.");
     }
 
-    /// <summary>Takes the virtual monitor off the desktop if it is on it. Safe to call any time.</summary>
-    public static void Detach()
+    /// <summary>
+    /// Takes the virtual monitor off the desktop if it is on it, unless it is the only screen Windows has
+    /// (no monitor plugged in or turned on). Safe to call any time. True if it took one off.
+    /// </summary>
+    public static bool Detach()
     {
-        if (FindDevice() is { AttachedToDesktop: true } device)
+        var all = DisplaySettings.List();
+        var virtualOnes = FindDevices(all).Where(d => d.AttachedToDesktop).ToList();
+        if (virtualOnes.Count == 0 || !all.Any(d => d.AttachedToDesktop && !virtualOnes.Contains(d)))
+            return false;
+        foreach (var device in virtualOnes)
             DisplaySettings.Detach(device.Name);
+        return true;
     }
 
     private static async Task<DisplaySettings.Device?> WaitForDeviceAsync(CancellationToken token)
