@@ -131,7 +131,6 @@ private fun WaitingScreen(receiver: ReceiverController, state: ReceiverState, up
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            UpdateBanner(updates)
             Text("Altrove", fontSize = 40.sp, fontWeight = FontWeight.SemiBold, color = AltroveColors.Text)
             Text("Il tuo schermo, altrove.", fontSize = 16.sp, color = AltroveColors.TextDim)
             Spacer(Modifier.height(16.dp))

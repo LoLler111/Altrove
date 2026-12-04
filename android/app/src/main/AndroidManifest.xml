@@ -6,8 +6,6 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Wi-Fi lock of "Riduci la latenza al minimo": no power saving between frames. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- In-app update: Android still asks the user before installing. -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- The microphone, only while the PC uses it as "Microfono Altrove". -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
@@ -35,16 +33,5 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- Hands the downloaded APK to the package installer. -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.updates"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/update_paths" />
-        </provider>
     </application>
 </manifest>
