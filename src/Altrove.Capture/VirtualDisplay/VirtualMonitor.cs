@@ -147,20 +147,26 @@ public static class VirtualMonitor
     /// <summary>
     /// Puts the virtual monitor on the desktop at <paramref name="mode"/>, to the right of the other
     /// monitors, and returns it as a capturable monitor. Installs nothing: the driver must be there.
+    /// <paramref name="alsoOffer"/> are the modes the stream may switch to later (the receiver's other resolutions):
+    /// listed now, a later switch to one of them is a plain change of mode, with no reload of the driver.
     /// </summary>
-    public static async Task<MonitorInfo> AttachAsync(DisplayMode mode, CancellationToken token)
+    public static async Task<MonitorInfo> AttachAsync(DisplayMode mode, CancellationToken token, IEnumerable<DisplayMode>? alsoOffer = null)
     {
         // The driver only offers the modes in its settings: make sure this one is among them.
-        var modes = VddControl.StandardModes.Append(mode).ToList();
+        var modes = VddControl.StandardModes.Append(mode).Concat(alsoOffer ?? Enumerable.Empty<DisplayMode>()).ToList();
         var wanted = VddControl.BuildSettings(1, modes);
         var current = File.Exists(VddControl.SettingsFile) ? await File.ReadAllTextAsync(VddControl.SettingsFile, token) : "";
         if (current != wanted)
         {
+            // A reload re-creates the monitor: on the desktop, Windows refused the new mode while the old monitor was
+            // going away ("rifiutato la modalità" changing resolution during a stream). Off the desktop it goes as at the start.
+            if (IsOnDesktop)
+                Detach();
             VddControl.WriteSettings(1, modes);
             VddControl.Reload();
         }
 
-        var device = await WaitForDeviceAsync(token)
+        var device = await WaitForModeAsync(mode, token)
             ?? throw new InvalidOperationException(IsRemoteSession
                 ? "In una sessione Desktop remoto Windows non mostra lo schermo virtuale: usa Altrove dal PC stesso."
                 : "Lo schermo virtuale non è comparso: prova a reinstallarlo da Altrove.");
@@ -170,14 +176,27 @@ public static class VirtualMonitor
         if (IsDuplicating())
         {
             RemoveVirtualPaths();
-            device = await WaitForDeviceAsync(token) ?? device;
+            device = await WaitForModeAsync(mode, token) ?? device;
         }
 
-        // Right of everything else, top edge level with the primary monitor.
-        var others = Monitors.List().Where(m => !m.DeviceName.Equals(device.Name, StringComparison.OrdinalIgnoreCase)).ToList();
-        var x = others.Count > 0 ? others.Max(m => m.Left + m.Width) : 0;
-        var y = others.FirstOrDefault(m => m.IsPrimary)?.Top ?? 0;
-        DisplaySettings.Attach(device.Name, mode.Width, mode.Height, mode.RefreshRate, x, y);
+        // Windows can still refuse the mode for a moment after the driver re-created its monitor: try again.
+        for (var attempt = 1; ; attempt++)
+        {
+            // Right of everything else, top edge level with the primary monitor.
+            var others = Monitors.List().Where(m => !m.DeviceName.Equals(device.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+            var x = others.Count > 0 ? others.Max(m => m.Left + m.Width) : 0;
+            var y = others.FirstOrDefault(m => m.IsPrimary)?.Top ?? 0;
+            try
+            {
+                DisplaySettings.Attach(device.Name, mode.Width, mode.Height, mode.RefreshRate, x, y);
+                break;
+            }
+            catch (InvalidOperationException) when (attempt < 10)
+            {
+                await Task.Delay(300, token);
+                device = await WaitForModeAsync(mode, token) ?? device;
+            }
+        }
 
         for (var i = 0; i < 50; i++)
         {
@@ -216,15 +235,27 @@ public static class VirtualMonitor
         return true;
     }
 
-    private static async Task<DisplaySettings.Device?> WaitForDeviceAsync(CancellationToken token)
+    /// <summary>
+    /// The driver's output that offers <paramref name="mode"/>, the one on the desktop first. After a reload the driver
+    /// re-creates its monitor and Windows needs a moment to see it with its new modes. If none offers the mode in time
+    /// (Windows may list it otherwise), any output of the driver, and null only when there is none.
+    /// </summary>
+    private static async Task<DisplaySettings.Device?> WaitForModeAsync(DisplayMode mode, CancellationToken token)
     {
-        // After a reload the driver re-creates its monitor; Windows needs a moment to see it.
-        for (var i = 0; i < 100; i++)
+        // Up to 10 s for the monitor to show up, then up to 3 s more for the mode.
+        var withoutMode = 0;
+        for (var i = 0; i < 100 && withoutMode < 30; i++)
         {
-            if (FindDevice() is { } device)
-                return device;
+            var ready = FindDevices()
+                .Where(d => DisplaySettings.HasMode(d.Name, mode.Width, mode.Height, mode.RefreshRate))
+                .OrderByDescending(d => d.AttachedToDesktop)
+                .FirstOrDefault();
+            if (ready is not null)
+                return ready;
+            if (FindDevice() is not null)
+                withoutMode++;
             await Task.Delay(100, token);
         }
-        return null;
+        return FindDevice();
     }
 }

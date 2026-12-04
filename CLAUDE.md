@@ -27,6 +27,11 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   vero (Win+P «Duplica»), che allora restava acceso e faceva sembrare virtuale il monitor vero (lista vuota, «Nessuno schermo»).
   `VirtualMonitor.Detach` toglie quei percorsi con `SetDisplayConfig`; `AttachAsync` rompe la duplicazione prima di estendere.
   Va verificato sul fisso (`altrove-cli vdd` scrive se il virtuale è staccato, estende o duplica).
+  Cambio di risoluzione in trasmissione: `RELOAD_DRIVER` ricrea il monitor e Windows rifiutava la modalità nuova chiesta al
+  vecchio («ha rifiutato la modalità dello schermo virtuale», trasmissione ferma). Ora `StartStreamAsync` mette in
+  `vdd_settings.xml` tutte le risoluzioni × fps del ricevitore (file ordinato: stesse modalità, stesso testo, nessun reload),
+  se serve un reload stacca prima il virtuale, e `AttachAsync` aspetta che Windows elenchi la modalità (`DisplaySettings.HasMode`)
+  e riprova l'attacco fino a 10 volte. Va verificato sul fisso.
 - Prima scelta sempre l'encoder hardware della GPU che pilota lo schermo; `ParameterSetCache` garantisce SPS/PPS davanti a ogni IDR.
 - Ripiego: se encoder o conversione GPU falliscono in trasmissione, `ScreenVideoSource` ricostruisce la catena senza
   il pezzo rotto (encoder hardware successivo, poi software; conversione CPU), stessa connessione, al massimo 3 volte;

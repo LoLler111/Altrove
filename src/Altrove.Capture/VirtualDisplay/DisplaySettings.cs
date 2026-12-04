@@ -47,6 +47,23 @@ public static class DisplaySettings
         return ((int)mode.PelsWidth, (int)mode.PelsHeight, (int)mode.DisplayFrequency, mode.PositionX, mode.PositionY);
     }
 
+    /// <summary>
+    /// True when Windows offers this mode for the device now. After the driver re-reads its settings Windows needs a
+    /// moment to see the new modes: asking for one before that is refused (DISP_CHANGE_BADMODE).
+    /// </summary>
+    public static bool HasMode(string deviceName, int width, int height, int refresh)
+    {
+        for (var i = 0; i < 4096; i++)
+        {
+            var mode = new DevMode { Size = (short)Marshal.SizeOf<DevMode>() };
+            if (!EnumDisplaySettingsW(deviceName, i, ref mode))
+                return false;
+            if (mode.PelsWidth == width && mode.PelsHeight == height && Math.Abs((int)mode.DisplayFrequency - refresh) <= 1)
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>Puts the device on the desktop with this mode, its top-left corner at (x, y).</summary>
     public static void Attach(string deviceName, int width, int height, int refresh, int x, int y)
     {

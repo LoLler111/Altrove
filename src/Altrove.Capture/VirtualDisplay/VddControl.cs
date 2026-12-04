@@ -17,11 +17,14 @@ public static class VddControl
 
     public static string SettingsFile => Path.Combine(DriverInstaller.SettingsFolder, "vdd_settings.xml");
 
-    /// <summary>The settings Altrove gives the driver: one monitor, the modes listed, software cursor.</summary>
+    /// <summary>
+    /// The settings Altrove gives the driver: one monitor, the modes listed, software cursor. The same modes in any
+    /// order give the same text, so a change between modes already listed needs no reload.
+    /// </summary>
     public static string BuildSettings(int count, IEnumerable<DisplayMode> modes)
     {
         var resolutions = new XElement("resolutions");
-        foreach (var mode in modes.Distinct())
+        foreach (var mode in modes.Distinct().OrderBy(m => m.Width).ThenBy(m => m.Height).ThenBy(m => m.RefreshRate))
         {
             resolutions.Add(new XElement("resolution",
                 new XElement("width", mode.Width),

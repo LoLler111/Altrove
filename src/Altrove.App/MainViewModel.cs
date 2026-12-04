@@ -1063,7 +1063,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             var (w, h, maxW, maxH) = ReceiverLimits(session);
             var size = Altrove.Core.Video.ResolutionPlanner.ExtendSize(w, h, maxW, maxH, maxHeight);
             _virtualAttached = true;
-            target = await VirtualMonitor.AttachAsync(new DisplayMode(size.Width, size.Height, fps), token);
+            // Every size and rate this receiver can pick, so the driver already offers the next change of resolution.
+            var sizes = ResolutionChoices.Select(c => Altrove.Core.Video.ResolutionPlanner.ExtendSize(w, h, maxW, maxH, c.Value))
+                .Concat(Altrove.Core.Video.ResolutionPlanner.Extend(w, h, maxW, maxH).Select(r => (r.Width, r.Height)));
+            var alsoOffer = sizes.SelectMany(s => FpsChoices.Select(f => new DisplayMode(s.Width, s.Height, f.Value)));
+            target = await VirtualMonitor.AttachAsync(new DisplayMode(size.Width, size.Height, fps), token, alsoOffer);
             (width, height) = (target.Width & ~1, target.Height & ~1);
             if (_settings.ExtendScale > 0 && !DisplayScale.Set(target.DeviceName, _settings.ExtendScale))
                 App.Log($"Scala {_settings.ExtendScale}% non applicata a {target.DeviceName}.");
