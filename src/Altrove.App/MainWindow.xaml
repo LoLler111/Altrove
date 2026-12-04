@@ -185,7 +185,7 @@
                             <TextBlock Text="Adatta la qualità alla rete (al massimo quella scelta)" />
                         </CheckBox>
                         <CheckBox IsChecked="{Binding LowLatency}" Margin="0,4,0,0"
-                                  ToolTip="Encoder nella modalità più veloce, fotogrammi tutti piccoli, code brevi e Wi-Fi del ricevitore sempre sveglio. L'immagine può essere un po' meno nitida e, se la rete fatica, salta qualche fotogramma invece di restare indietro.">
+                                  ToolTip="Encoder nella modalità più veloce, code brevi e Wi-Fi del ricevitore sempre sveglio. L'immagine può essere un po' meno nitida e, se la rete fatica, salta qualche fotogramma invece di restare indietro.">
                             <TextBlock Text="Riduci la latenza al minimo" />
                         </CheckBox>
                         <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,6,0,10"
