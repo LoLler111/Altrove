@@ -185,7 +185,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             ? "Windows non elenca nessuno schermo."
             : $"Schermi: {string.Join("; ", monitors.Select(m => $"{m.DeviceName} {m.DisplayName}"))}.");
         App.Log("Uscite video: " + string.Join("; ", DisplaySettings.List().Where(d => d.MonitorId.Length > 0)
-            .Select(d => $"{d.Name} {d.AdapterId} {d.MonitorId}{(d.AttachedToDesktop ? " (sul desktop)" : "")}")));
+            .Select(d => $"{d.Name} {d.AdapterId} {d.MonitorId}{(d.AttachedToDesktop ? " (sul desktop)" : "")}"))
+            + $". Schermo virtuale: {(VirtualMonitor.IsOnDesktop ? (VirtualMonitor.IsDuplicating() ? "duplica un altro schermo" : "estende il desktop") : "staccato")}.");
         MonitorChoices.Clear();
         foreach (var monitor in monitors)
             MonitorChoices.Add(new Choice<MonitorInfo> { Label = monitor.DisplayName, Value = monitor });
@@ -1337,7 +1338,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (source is not null)
             await source.DisposeAsync();
         // Not only the one this stream attached: the virtual monitor is there only while Estendi streams.
-        if (!keepVirtualMonitor && (_virtualAttached || VirtualMonitor.FindDevice() is { AttachedToDesktop: true }))
+        if (!keepVirtualMonitor && (_virtualAttached || VirtualMonitor.IsOnDesktop))
         {
             _virtualAttached = false;
             try

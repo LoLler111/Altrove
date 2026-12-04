@@ -1,4 +1,5 @@
 using Altrove.Core.Video;
+using static Altrove.Capture.VirtualDisplay.DisplayConfigApi;
 
 namespace Altrove.Capture.VirtualDisplay;
 
@@ -52,6 +53,84 @@ public static class VirtualMonitor
         FindDevices().Any(d => d.Name.Equals(deviceName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
+    /// The desktop areas (\\.\DISPLAYn) that show the virtual monitor and nothing else; null if Windows would not
+    /// say. An area the virtual monitor duplicates together with a real monitor is not among them.
+    /// </summary>
+    public static IReadOnlySet<string>? VirtualSources()
+    {
+        if (ActivePaths() is not { } paths)
+            return null;
+        return paths.Where(p => p.Source is not null)
+            .GroupBy(p => p.Source!, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.All(p => p.Virtual))
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>True while the virtual monitor is on the desktop, on its own or duplicating another screen.</summary>
+    public static bool IsOnDesktop =>
+        ActivePaths() is { } paths ? paths.Any(p => p.Virtual) : FindDevice() is { AttachedToDesktop: true };
+
+    /// <summary>True when Windows shows the same desktop area on the virtual monitor and on a real one.</summary>
+    public static bool IsDuplicating() =>
+        ActivePaths() is { } paths && paths.Where(p => p.Virtual && p.Source is not null)
+            .Any(v => paths.Any(p => !p.Virtual && string.Equals(p.Source, v.Source, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Each active path: its source's name and whether its monitor is the driver's.</summary>
+    private static List<(string? Source, bool Virtual)>? ActivePaths()
+    {
+        if (QueryActive() is not { } config)
+            return null;
+        return config.Paths.Select(p => (SourceName(p), IsVirtualTarget(p))).ToList();
+    }
+
+    private static bool IsVirtualTarget(in PathInfo path) =>
+        TargetDevicePath(path)?.Contains(MonitorIdMarker, StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>
+    /// Takes every path to the virtual monitor off the desktop, whether it extends the desktop or duplicates
+    /// another screen, and keeps the rest as it is. Null if the display configuration API is not usable here.
+    /// </summary>
+    private static bool? RemoveVirtualPaths()
+    {
+        if (QueryActive() is not { } config)
+            return null;
+        var keep = config.Paths.Where(p => !IsVirtualTarget(p)).ToList();
+        // Nothing to take off, or the virtual monitor is the only screen Windows has.
+        if (keep.Count == config.Paths.Length || keep.Count == 0)
+            return false;
+
+        // The supplied configuration is the whole new layout: the paths left out are turned off. Only the modes
+        // the remaining paths refer to go with them, renumbered.
+        var modes = new List<ModeInfo>();
+        var renumbered = new Dictionary<uint, uint>();
+        uint Remap(uint index)
+        {
+            if (index == ModeIndexInvalid || index >= config.Modes.Length)
+                return ModeIndexInvalid;
+            if (!renumbered.TryGetValue(index, out var mapped))
+            {
+                mapped = (uint)modes.Count;
+                modes.Add(config.Modes[index]);
+                renumbered[index] = mapped;
+            }
+            return mapped;
+        }
+        var paths = keep.Select(p =>
+        {
+            p.SourceModeInfoIdx = Remap(p.SourceModeInfoIdx);
+            p.TargetModeInfoIdx = Remap(p.TargetModeInfoIdx);
+            return p;
+        }).ToArray();
+        var modeArray = modes.ToArray();
+        var result = SetDisplayConfig((uint)paths.Length, paths, (uint)modeArray.Length, modeArray,
+            SdcApply | SdcUseSuppliedDisplayConfig | SdcAllowChanges | SdcSaveToDatabase);
+        if (result != 0)
+            throw new InvalidOperationException($"Windows non ha tolto lo schermo virtuale (codice {result}).");
+        return true;
+    }
+
+    /// <summary>
     /// The virtual monitor's mode for a receiver: its screen in landscape, shrunk to the user's limit and
     /// the decoder's, with even sides.
     /// </summary>
@@ -86,6 +165,14 @@ public static class VirtualMonitor
                 ? "In una sessione Desktop remoto Windows non mostra lo schermo virtuale: usa Altrove dal PC stesso."
                 : "Lo schermo virtuale non è comparso: prova a reinstallarlo da Altrove.");
 
+        // Estendi needs a screen of its own: a virtual monitor that Windows shows as a copy of another screen (Win+P
+        // "Duplica", or a layout Windows remembered) is taken off first and put back as an extension below.
+        if (IsDuplicating())
+        {
+            RemoveVirtualPaths();
+            device = await WaitForDeviceAsync(token) ?? device;
+        }
+
         // Right of everything else, top edge level with the primary monitor.
         var others = Monitors.List().Where(m => !m.DeviceName.Equals(device.Name, StringComparison.OrdinalIgnoreCase)).ToList();
         var x = others.Count > 0 ? others.Max(m => m.Left + m.Width) : 0;
@@ -95,11 +182,13 @@ public static class VirtualMonitor
         for (var i = 0; i < 50; i++)
         {
             var monitor = Monitors.List().FirstOrDefault(m => m.DeviceName.Equals(device.Name, StringComparison.OrdinalIgnoreCase));
-            if (monitor is not null && monitor.Width == mode.Width && monitor.Height == mode.Height)
+            if (monitor is not null && monitor.Width == mode.Width && monitor.Height == mode.Height && !IsDuplicating())
                 return monitor;
             await Task.Delay(100, token);
         }
-        throw new InvalidOperationException($"Windows non ha attivato lo schermo virtuale a {mode.Width}×{mode.Height}.");
+        throw new InvalidOperationException(IsDuplicating()
+            ? "Windows mostra lo schermo virtuale come copia di un altro schermo invece che come estensione: premi Win+P, scegli «Estendi» e riprova."
+            : $"Windows non ha attivato lo schermo virtuale a {mode.Width}×{mode.Height}.");
     }
 
     /// <summary>
@@ -108,6 +197,16 @@ public static class VirtualMonitor
     /// </summary>
     public static bool Detach()
     {
+        // The display configuration API also sees, and takes off, a virtual monitor that duplicates another screen.
+        try
+        {
+            if (RemoveVirtualPaths() is { } removed)
+                return removed;
+        }
+        catch (InvalidOperationException)
+        {
+            // Try the classic way below.
+        }
         var all = DisplaySettings.List();
         var virtualOnes = FindDevices(all).Where(d => d.AttachedToDesktop).ToList();
         if (virtualOnes.Count == 0 || !all.Any(d => d.AttachedToDesktop && !virtualOnes.Contains(d)))

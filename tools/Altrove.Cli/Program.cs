@@ -446,6 +446,10 @@ static int Vdd(Options options)
 {
     foreach (var device in Altrove.Capture.VirtualDisplay.DisplaySettings.List())
         Console.WriteLine($"  {device.Name} | {device.AdapterString} | {device.AdapterId} | {device.MonitorId} | sul desktop: {device.AttachedToDesktop}");
+    var virtualMonitor = Altrove.Capture.VirtualDisplay.VirtualMonitor.IsOnDesktop
+        ? Altrove.Capture.VirtualDisplay.VirtualMonitor.IsDuplicating() ? "duplica un altro schermo" : "estende il desktop"
+        : "staccato";
+    Console.WriteLine($"Schermo virtuale: {virtualMonitor}");
     var installed = Altrove.Capture.VirtualDisplay.DriverInstaller.IsInstalled();
     Console.WriteLine($"Driver installato: {installed}");
     var command = options.Positional ?? "PING";

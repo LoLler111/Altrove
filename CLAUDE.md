@@ -21,6 +21,12 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 - Estendi: `VirtualDisplay/` comanda il Virtual Display Driver (`third_party/`, file firmati: non modificarli,
   sono binari in git). Il driver non scende sotto 1 monitor: il monitor non si elimina, si stacca dal desktop
   (`DisplaySettings.Detach`). `RELOAD_DRIVER` rilegge `vdd_settings.xml` al volo; la pipe accetta comandi ma non risponde.
+  Il monitor virtuale c'è solo mentre Estendi trasmette: si stacca all'avvio, in Duplica, a fine trasmissione e quando Windows
+  lo rimette da sé (`DisplaySettingsChanged` da fermo); mai se è l'unico schermo. Si riconosce dai percorsi di
+  `QueryDisplayConfig` (`DisplayConfigApi`, monitor `MTT1337`): l'API classica non vede un virtuale che *duplica* il monitor
+  vero (Win+P «Duplica»), che allora restava acceso e faceva sembrare virtuale il monitor vero (lista vuota, «Nessuno schermo»).
+  `VirtualMonitor.Detach` toglie quei percorsi con `SetDisplayConfig`; `AttachAsync` rompe la duplicazione prima di estendere.
+  Va verificato sul fisso (`altrove-cli vdd` scrive se il virtuale è staccato, estende o duplica).
 - Prima scelta sempre l'encoder hardware della GPU che pilota lo schermo; `ParameterSetCache` garantisce SPS/PPS davanti a ogni IDR.
 - Ripiego: se encoder o conversione GPU falliscono in trasmissione, `ScreenVideoSource` ricostruisce la catena senza
   il pezzo rotto (encoder hardware successivo, poi software; conversione CPU), stessa connessione, al massimo 3 volte;

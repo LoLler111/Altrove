@@ -28,7 +28,9 @@ public static class Monitors
             return true;
         }, IntPtr.Zero);
 
-        var virtualNames = VirtualDisplay.VirtualMonitor.FindDevices().Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // By the monitors each desktop area is shown on: an area the virtual monitor only duplicates is a real screen.
+        var virtualNames = VirtualDisplay.VirtualMonitor.VirtualSources()
+            ?? VirtualDisplay.VirtualMonitor.FindDevices().Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return found
             .OrderByDescending(m => (m.Info.Flags & PrimaryFlag) != 0)
             .ThenBy(m => m.Info.Monitor.Left)
