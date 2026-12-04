@@ -5,7 +5,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -14,8 +13,8 @@ import java.net.URL
 data class AppRelease(val version: String, val apkUrl: String, val apkSize: Long)
 
 /**
- * Finds the latest release of the public repository and downloads its APK. The Windows app updates
- * from the same releases, and both carry the same version number (version.txt).
+ * Finds the latest release of the public repository and its APK, which the browser downloads (not the app).
+ * The Windows app updates from the same releases, and both carry the same version number (version.txt).
  */
 class AppUpdater(private val latestReleaseUrl: String) {
     /** The latest release when it is newer than [currentVersion] and has an APK; otherwise null. */
@@ -29,37 +28,6 @@ class AppUpdater(private val latestReleaseUrl: String) {
         } finally {
             connection.disconnect()
         }
-    }
-
-    /** Downloads the APK into [folder] (emptied first), reporting progress from 0 to 1. */
-    suspend fun download(release: AppRelease, folder: File, onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
-        folder.deleteRecursively()
-        folder.mkdirs()
-        val target = File(folder, "Altrove-${release.version}.apk")
-        val partial = File(folder, target.name + ".part")
-        // Release files redirect to GitHub's file host; HttpURLConnection follows https -> https redirects.
-        val connection = open(release.apkUrl)
-        try {
-            if (connection.responseCode != 200) throw IOException("Download non riuscito (${connection.responseCode}).")
-            val total = connection.contentLengthLong.takeIf { it > 0 } ?: release.apkSize
-            connection.inputStream.use { input ->
-                partial.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var done = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        done += read
-                        if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
-                    }
-                }
-            }
-        } finally {
-            connection.disconnect()
-        }
-        if (!partial.renameTo(target)) throw IOException("Impossibile salvare l'aggiornamento.")
-        target
     }
 
     private fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {

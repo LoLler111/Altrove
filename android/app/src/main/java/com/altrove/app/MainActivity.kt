@@ -20,7 +20,6 @@ import com.altrove.app.ui.AltroveTheme
 import com.altrove.app.ui.ReceiverScreen
 import com.altrove.app.ui.TvOutput
 import com.altrove.app.update.UpdateController
-import com.altrove.app.update.UpdateState
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -75,13 +74,6 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         receiver.start(displayInfo())
         tv.start()
-        updates.checkOnce()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        // Back from the page that allows installing apps: carry on with the downloaded update.
-        if (updates.state.value is UpdateState.NeedsPermission && packageManager.canRequestPackageInstalls()) updates.install()
     }
 
     override fun onStop() {
