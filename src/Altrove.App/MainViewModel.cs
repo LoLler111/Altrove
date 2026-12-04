@@ -53,19 +53,20 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         foreach (var address in _settings.ManualAddresses)
             AddManual(address, save: false);
 
-        // A virtual monitor left on the desktop by a crash: take it off before anything else.
+        // A virtual monitor left on the desktop by a crash: take it off before anything else, unless it is the
+        // only screen Windows has (no monitor plugged in or turned on): that one stays, to be duplicated.
         try
         {
-            VirtualMonitor.Detach();
+            if (Monitors.List().Any(m => !m.IsVirtual))
+                VirtualMonitor.Detach();
         }
         catch (InvalidOperationException)
         {
         }
 
-        // The virtual monitor is Estendi's business, never a screen to duplicate.
-        foreach (var monitor in Monitors.List().Where(m => !m.IsVirtual))
-            MonitorChoices.Add(new Choice<MonitorInfo> { Label = monitor.DisplayName, Value = monitor });
-        Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == _settings.LastMonitor) ?? MonitorChoices.FirstOrDefault());
+        RefreshMonitors();
+        // Altrove lives on in the notification area: screens plugged in, unplugged or turned on later must show up.
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         ModeChoices.Add(new Choice<string> { Label = "Duplica", Value = StreamModes.Mirror });
         ModeChoices.Add(new Choice<string> { Label = "Estendi", Value = StreamModes.Extend });
@@ -95,13 +96,16 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         SelectedReceiver = Receivers.FirstOrDefault(r => r.Id == _settings.LastReceiverId);
 
         // While streaming, a choice made on the PC applies at once, like one from the receiver's panel.
-        foreach (var choice in MonitorChoices.Cast<ObservableObject>().Concat(ModeChoices).Concat(ResolutionChoices).Concat(FpsChoices).Concat(BitrateChoices))
+        foreach (var choice in ModeChoices.Cast<ObservableObject>().Concat(ResolutionChoices).Concat(FpsChoices).Concat(BitrateChoices))
             choice.PropertyChanged += OnChoiceChanged;
-        ResolutionChoices.CollectionChanged += (_, e) =>
-        {
-            foreach (var added in e.NewItems?.OfType<ObservableObject>() ?? [])
-                added.PropertyChanged += OnChoiceChanged;
-        };
+        foreach (var collection in new System.Collections.Specialized.INotifyCollectionChanged[] { ResolutionChoices, MonitorChoices })
+            collection.CollectionChanged += (_, e) =>
+            {
+                foreach (var added in e.NewItems?.OfType<ObservableObject>() ?? [])
+                    added.PropertyChanged += OnChoiceChanged;
+            };
+        foreach (var choice in MonitorChoices)
+            choice.PropertyChanged += OnChoiceChanged;
 
         _browser.Changed += found => Application.Current?.Dispatcher.BeginInvoke(() => Merge(found));
         _browser.Start();
@@ -135,6 +139,45 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 return;
             }
         }
+    }
+
+    // ---- The PC's screens ----
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            // While streaming the list stays as it is: Estendi's own monitor comes and goes, and a change of
+            // screen goes through the choices like any other.
+            if (State == SessionState.Idle)
+                RefreshMonitors();
+        });
+
+    /// <summary>
+    /// Reads the screens again, keeping the chosen one if it is still there. The virtual monitor is Estendi's
+    /// business, never a screen to duplicate, unless it is the only one on the desktop: a PC with no monitor
+    /// turned on shows its desktop there, and the receiver can only duplicate that.
+    /// </summary>
+    private void RefreshMonitors()
+    {
+        var all = Monitors.List();
+        var monitors = all.Where(m => !m.IsVirtual).ToList();
+        if (monitors.Count == 0)
+            monitors = all.ToList();
+        var chosen = Selected(MonitorChoices)?.DeviceName ?? _settings.LastMonitor;
+        if (MonitorChoices.Select(c => c.Value with { Handle = IntPtr.Zero }).SequenceEqual(monitors.Select(m => m with { Handle = IntPtr.Zero })))
+        {
+            // Same screens: only the handles may be stale.
+            if (Selected(MonitorChoices) is null)
+                Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == chosen) ?? MonitorChoices.FirstOrDefault());
+            return;
+        }
+        App.Log(monitors.Count == 0
+            ? "Windows non elenca nessuno schermo."
+            : $"Schermi: {string.Join("; ", monitors.Select(m => $"{m.DeviceName} {m.DisplayName}"))}.");
+        MonitorChoices.Clear();
+        foreach (var monitor in monitors)
+            MonitorChoices.Add(new Choice<MonitorInfo> { Label = monitor.DisplayName, Value = monitor });
+        Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == chosen) ?? MonitorChoices.FirstOrDefault());
     }
 
     // ---- Choices changed on the PC during a stream ----
@@ -702,9 +745,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         var receiver = SelectedReceiver!;
-        if (Selected(MonitorChoices) is null)
+        RefreshMonitors();
+        // Estendi makes its own screen; only Duplica needs one of the PC's.
+        if (!IsExtend && Selected(MonitorChoices) is null)
         {
-            ShowError("Nessuno schermo da trasmettere.");
+            ShowError("Windows non vede nessuno schermo da duplicare: controlla che il monitor del PC sia acceso e collegato, oppure scegli Estendi.");
             return;
         }
         SaveChoices();
@@ -748,7 +793,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// </summary>
     private async Task ConnectAndStreamAsync(ReceiverItem receiver, CancellationToken token)
     {
-        var monitor = Selected(MonitorChoices)!;
+        // Estendi may start with no screen to duplicate: the injectors get the virtual monitor before any input.
+        var monitor = Selected(MonitorChoices) ?? new MonitorInfo(IntPtr.Zero, "", 0, 0, 1, 1, true, 1);
         List<string> features = [Features.Configure, Features.Scale, Features.Audio, Features.Mic, Features.Pairing];
         // Always offered: the PC's check box can turn them on and off during the stream.
         features.AddRange([Features.Touch, Features.Mouse, Features.Keyboard]);
@@ -974,8 +1020,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         var (w, h, maxW, maxH) = ReceiverLimits(session);
         if (IsExtend)
             return Altrove.Core.Video.ResolutionPlanner.Extend(w, h, maxW, maxH);
-        var screen = Selected(MonitorChoices)!;
-        return Altrove.Core.Video.ResolutionPlanner.Mirror(screen.Width, screen.Height, maxW, maxH, w, h);
+        var (screenWidth, screenHeight) = Selected(MonitorChoices) is { } screen ? (screen.Width, screen.Height) : (w, h);
+        return Altrove.Core.Video.ResolutionPlanner.Mirror(screenWidth, screenHeight, maxW, maxH, w, h);
     }
 
     /// <summary>
@@ -1011,13 +1057,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
         else
         {
+            var chosen = Selected(MonitorChoices)
+                ?? throw new InvalidOperationException("Windows non vede nessuno schermo da duplicare.");
             if (_virtualAttached)
             {
                 _virtualAttached = false;
                 VirtualMonitor.Detach();
             }
             // Monitor handles do not survive a change of the desktop layout: look the screen up again.
-            var chosen = Selected(MonitorChoices)!;
             target = Monitors.List().FirstOrDefault(m => m.DeviceName.Equals(chosen.DeviceName, StringComparison.OrdinalIgnoreCase)) ?? chosen;
             var (w, h, maxW, maxH) = ReceiverLimits(session);
             (width, height) = Altrove.Core.Video.ResolutionPlanner.MirrorSize(target.Width, target.Height, maxW, maxH, w, h, maxHeight);
@@ -1359,6 +1406,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _browser.Dispose();
         _probing.Cancel();
         await StopAsync(null);
