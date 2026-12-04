@@ -29,7 +29,7 @@ fun UpdateSection(updates: UpdateController, modifier: Modifier = Modifier) {
             UpdateState.Checking -> Text("Controllo su GitHub…", color = AltroveColors.TextDim, fontSize = 13.sp)
             UpdateState.UpToDate -> Text("Hai già l'ultima versione.", color = AltroveColors.Online, fontSize = 13.sp)
             is UpdateState.Available -> Text(
-                "È disponibile Altrove ${s.version}: scaricala dal browser e aprila per installarla.",
+                "È disponibile Altrove ${s.version}: il browser la sta scaricando. Apri il file scaricato per installarla.",
                 color = AltroveColors.Accent,
                 fontSize = 13.sp,
             )
@@ -38,7 +38,7 @@ fun UpdateSection(updates: UpdateController, modifier: Modifier = Modifier) {
         }
         when (val s = state) {
             is UpdateState.Available ->
-                Button(onClick = updates::openInBrowser, modifier = Modifier.fillMaxWidth()) { Text("Scarica la ${s.version} dal browser") }
+                Button(onClick = updates::openInBrowser, modifier = Modifier.fillMaxWidth()) { Text("Scarica di nuovo la ${s.version}") }
             else -> OutlinedButton(
                 onClick = updates::checkNow,
                 enabled = state != UpdateState.Checking,
@@ -46,7 +46,7 @@ fun UpdateSection(updates: UpdateController, modifier: Modifier = Modifier) {
             ) { Text("Controlla aggiornamenti") }
         }
         if (state is UpdateState.Failed) {
-            OutlinedButton(onClick = updates::openInBrowser, modifier = Modifier.fillMaxWidth()) { Text("Apri la pagina degli aggiornamenti") }
+            OutlinedButton(onClick = updates::openInBrowser, modifier = Modifier.fillMaxWidth()) { Text("Scarica l'ultima versione") }
         }
     }
 }

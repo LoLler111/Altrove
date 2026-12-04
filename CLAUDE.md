@@ -111,7 +111,8 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 - Android: pacchetto `com.altrove.app` (definitivo). Niente aggiornamento dentro l'app: niente `REQUEST_INSTALL_PACKAGES`
   né download di APK (un'app che installa altre app insospettisce Play Protect). Solo «Controlla aggiornamenti»
   (`ui/UpdateSection.kt`, nel pannello e nella schermata d'attesa): `update/UpdateController` legge `releases/latest` di GitHub
-  quando glielo si chiede e apre l'APK nel browser, che lo scarica e lo passa all'installer di Android. Chiave in `~/.altrove` (o variabili `ALTROVE_KEYSTORE*` in CI): senza, l'APK di
+  quando glielo si chiede e, se c'è una versione nuova, apre subito il link diretto all'APK nel browser, che lo scarica e lo
+  passa all'installer di Android (se il controllo fallisce, `releases/latest/download/Altrove-android.apk`). Chiave in `~/.altrove` (o variabili `ALTROVE_KEYSTORE*` in CI): senza, l'APK di
   release esce firmato debug e non aggiorna quello pubblicato. Prova locale: build debug con
   `-PupdateUrl=http://10.0.2.2:8765/latest.json` (HTTP in chiaro permesso solo in `src/debug`).
 

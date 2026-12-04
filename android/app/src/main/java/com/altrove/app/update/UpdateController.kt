@@ -24,8 +24,8 @@ sealed interface UpdateState {
 }
 
 /**
- * «Controlla aggiornamenti»: looks for a newer GitHub release only when asked, and opens its APK in the browser,
- * which downloads it and hands it to Android's installer. The app itself never downloads or installs APKs and has
+ * «Controlla aggiornamenti»: looks for a newer GitHub release only when asked and, if there is one, opens the direct
+ * link to its APK in the browser, which downloads it at once and hands it to Android's installer. The app itself never downloads or installs APKs and has
  * no permission to install apps: Play Protect treats an app that installs other apps as suspicious.
  */
 class UpdateController(private val context: Context) {
@@ -36,26 +36,34 @@ class UpdateController(private val context: Context) {
 
     val state: StateFlow<UpdateState> = _state
 
-    /** Says what it found, also when there is nothing new or GitHub fails. */
+    /** Says what it found, also when there is nothing new or GitHub fails; a newer APK starts downloading at once. */
     fun checkNow() {
         if (_state.value is UpdateState.Checking) return
         _state.value = UpdateState.Checking
         scope.launch {
-            _state.value = try {
-                val found = updater.findUpdate(BuildConfig.VERSION_NAME)
-                release = found
-                if (found == null) UpdateState.UpToDate else UpdateState.Available(found.version)
+            val found = try {
+                updater.findUpdate(BuildConfig.VERSION_NAME)
             } catch (e: IOException) {
-                UpdateState.Failed("Controllo non riuscito: ${e.message ?: "nessuna risposta da GitHub"}")
+                _state.value = UpdateState.Failed("Controllo non riuscito: ${e.message ?: "nessuna risposta da GitHub"}")
+                return@launch
             } catch (_: kotlinx.serialization.SerializationException) {
-                UpdateState.Failed("Controllo non riuscito: risposta di GitHub non valida.")
+                _state.value = UpdateState.Failed("Controllo non riuscito: risposta di GitHub non valida.")
+                return@launch
+            }
+            release = found
+            if (found == null) {
+                _state.value = UpdateState.UpToDate
+            } else {
+                _state.value = UpdateState.Available(found.version)
+                openInBrowser(found.apkUrl)
             }
         }
     }
 
-    /** The APK (or the release page) in the browser, which downloads it and offers to install it. */
-    fun openInBrowser() {
-        val url = release?.apkUrl ?: RELEASES_PAGE
+    /** The direct link to the APK in the browser, which downloads it and offers to install it. */
+    fun openInBrowser() = openInBrowser(release?.apkUrl ?: LATEST_APK)
+
+    private fun openInBrowser(url: String) {
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: ActivityNotFoundException) {
@@ -64,6 +72,7 @@ class UpdateController(private val context: Context) {
     }
 
     private companion object {
-        const val RELEASES_PAGE = "https://github.com/LoLler111/Altrove/releases/latest"
+        // GitHub's direct link to a file of the latest release: also when the check failed.
+        const val LATEST_APK = "https://github.com/LoLler111/Altrove/releases/latest/download/Altrove-android.apk"
     }
 }
