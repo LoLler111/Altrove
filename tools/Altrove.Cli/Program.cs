@@ -19,7 +19,7 @@ using Altrove.Core.Streaming;
 //          --simulate-failure N  (the next N encoders break after 30 frames: tries the recovery)
 //          --simulate-stall N    (the same, but they go silent instead of failing)
 //          send: --pin 123456 (the PIN the receiver shows the first time)  --adaptive (bitrate follows the network)
-//          record|send: --low-latency ("Riduci la latenza al minimo": fastest preset, one-frame VBV, short queues)
+//          record|send: --low-latency ("Riduci la latenza al minimo": fastest preset, short queues)
 
 SetProcessDpiAwarenessContext(-4); // per-monitor v2: real pixel sizes
 Console.OutputEncoding = Encoding.UTF8;

@@ -122,8 +122,7 @@ legge il traffico della rete.
 Un nuovo `start` durante la trasmissione (es. risoluzione cambiata) fa ripartire il decoder.
 
 `lowLatency` (facoltativo, dalla 0.7; assente = `false`): «Riduci la latenza al minimo». Il trasmettitore usa
-l'encoder nella modalità più veloce, con un buffer di controllo del bitrate (VBV) di un solo fotogramma, e scarta
-la coda già da 3 fotogrammi (invece di 8). Il ricevitore fa lo stesso con la sua coda, tiene il Wi-Fi sveglio fra
+l'encoder nella modalità più veloce e scarta la coda già da 3 fotogrammi (invece di 8). Il ricevitore fa lo stesso con la sua coda, tiene il Wi-Fi sveglio fra
 un fotogramma e l'altro (Android: `WifiLock` a bassa latenza) e mostra un fotogramma appena il decoder lo restituisce.
 ```json
 { "type": "start", "codec": "h264", "width": 1920, "height": 1080, "fps": 60, "mode": "mirror", "lowLatency": true }

@@ -468,7 +468,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     /// <summary>
-    /// "Riduci la latenza al minimo": the encoder's fastest preset with one-frame VBV, a short send queue, and on the
+    /// "Riduci la latenza al minimo": the encoder's fastest preset, a short send queue, and on the
     /// receiver Wi-Fi kept awake, a short queue and a tighter decoder loop. While streaming it restarts the stream.
     /// </summary>
     [ObservableProperty]

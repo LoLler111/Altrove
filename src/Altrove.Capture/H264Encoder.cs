@@ -47,7 +47,6 @@ public sealed class H264Encoder : IDisposable
     private static readonly Guid CodecGopSize = new("95f31b26-95a4-41aa-9303-246a7fc6eef1");
     private static readonly Guid CodecBPictureCount = new("8d390aac-dc5c-4200-b57f-814d04babab2");
     private static readonly Guid CodecQualityVsSpeed = new("98332df8-03cd-476b-89fa-3f9e442dec9f");
-    private static readonly Guid CodecBufferSize = new("0db96574-b6a4-4c8b-8106-3773de0310cd");
     private static readonly Guid CodecForceKeyFrame = new("398c1b98-8353-475a-9ef2-8f265d260345");
 
     private const uint EnumSync = 0x01, EnumHardware = 0x04, EnumSortAndFilter = 0x40;
@@ -150,8 +149,6 @@ public sealed class H264Encoder : IDisposable
                 Interop.CodecSetUInt32(_codecApi, CodecMeanBitRate, (uint)settings.BitrateKbps * 1000);
                 if (RateControl == "VBR")
                     Interop.CodecSetUInt32(_codecApi, CodecMaxBitRate, PeakBitrate);
-                if (settings.LowLatency)
-                    BufferSizeSet = SetBufferSize(settings.BitrateKbps);
             }
 
             _transform.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
@@ -212,21 +209,7 @@ public sealed class H264Encoder : IDisposable
         }
         if (vbr && kbps < BitrateKbps)
             Interop.CodecSetUInt32(_codecApi, CodecMaxBitRate, PeakFor(kbps));
-        SetBufferSize(kbps);
         BitrateKbps = kbps;
-    }
-
-    /// <summary>
-    /// Low latency only: a rate-control buffer (VBV) of one frame's share of the bitrate, so no frame, not even an
-    /// IDR, comes out much bigger than the others and holds the Wi-Fi for several frame times. Best effort:
-    /// encoders that refuse it keep their own buffer. Returns whether it was accepted.
-    /// </summary>
-    private bool SetBufferSize(int kbps)
-    {
-        if (!_settings.LowLatency || _codecApi == IntPtr.Zero)
-            return false;
-        var bits = (uint)Math.Max(1, kbps * 1000L / Math.Max(1, _settings.Fps));
-        return Interop.CodecSetUInt32(_codecApi, CodecBufferSize, bits) >= 0;
     }
 
     /// <summary>True when the encoder takes GPU textures; otherwise frames go through system memory.</summary>
@@ -400,12 +383,12 @@ public sealed class H264Encoder : IDisposable
         Interop.CodecSetUInt32(_codecApi, CodecQualityVsSpeed, _settings.LowLatency ? 0u : IsHardware ? 50u : 15u);
     }
 
-    /// <summary>Low latency: whether the encoder accepted the one-frame rate-control buffer.</summary>
-    public bool BufferSizeSet { get; private set; }
+    // No one-frame rate-control buffer (VBV) in low latency: an IDR squeezed into one frame's bits ran out of them
+    // halfway down the picture, the bottom rows came out as flat blocks (the taskbar gone), and on a still screen
+    // nothing came after to mend them. The encoder keeps its own buffer.
 
-    /// <summary>For the encoder's description: "" normally, else whether the low-latency settings took.</summary>
-    public string LatencyNote => !_settings.LowLatency ? ""
-        : BufferSizeSet ? "bassa latenza" : "bassa latenza (VBV di 1 fotogramma rifiutato)";
+    /// <summary>For the encoder's description: "" normally, "bassa latenza" with "Riduci la latenza al minimo".</summary>
+    public string LatencyNote => _settings.LowLatency ? "bassa latenza" : "";
 
     private void SetMediaTypes()
     {

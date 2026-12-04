@@ -62,11 +62,11 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   lo applica con ICodecAPI sul thread dell'encoder prima del fotogramma successivo. Sul fisso va ancora verificato che
   AMF accetti il cambio al volo (`altrove-cli send … --adaptive` stampa i kbit/s dell'encoder).
 - «Riduci la latenza al minimo» (`EncoderSettings.LowLatency`, `lowLatency` in `start`/`settings`/`configure`): sul PC
-  preset più veloce (`CodecQualityVsSpeed` 0) e VBV di un fotogramma (`AVEncCommonBufferSize`, riapplicato a ogni cambio
-  di bitrate) in `H264Encoder`, coda di invio di 3 fotogrammi (`SenderSession.LowLatencyQueuedFrames`); su Android
+  preset più veloce (`CodecQualityVsSpeed` 0) in `H264Encoder`, coda di invio di 3 fotogrammi (`SenderSession.LowLatencyQueuedFrames`); su Android
   `WifiLock` a bassa latenza tenuto finché lo `start` lo chiede (`ReceiverController.setStream`), coda di 3 e, finché il
   decoder ha fotogrammi dentro, attesa sulla sua uscita (2 ms) invece che sulla coda (`VideoDecoder`). Cambiarlo fa
-  ripartire il flusso. Se AMF accetti il VBV va ancora verificato sul fisso: `altrove-cli send … --low-latency` scrive «bassa latenza» nel nome dell'encoder, oppure «VBV di 1 fotogramma rifiutato».
+  ripartire il flusso. Niente VBV di un fotogramma (`AVEncCommonBufferSize`): un IDR stretto in un fotogramma finiva i bit
+  a metà immagine, le righe in basso uscivano a blocchi (la barra di Windows spariva) e a schermo fermo restavano così.
 - Misura della latenza: l'istante di ogni pacchetto video è la cattura su `Core/Streaming/MediaClock` (contatore delle
   prestazioni in µs, uno per processo; `ScreenVideoSource` usa `Stopwatch.GetTimestamp()`, il fotogramma trattenuto
   porta il suo istante). Il ricevitore fa `ping` ogni 500 ms, il PC risponde con `pong.now`; `receiver/ClockSync.kt`
