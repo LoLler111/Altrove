@@ -38,6 +38,10 @@
                         ToolTip="Chiude Altrove, installa la nuova versione e la riapre. Altrimenti si installa da sola quando esci (tasto destro sull'icona vicino all'orologio → Esci)." />
                 <TextBlock Text="{Binding AppVersion}" Foreground="{StaticResource TextDimBrush}" FontSize="11.5"
                            HorizontalAlignment="Right" Margin="0,4,2,0" />
+                <Button Style="{StaticResource SmallButton}" Content="Controlla aggiornamenti" Command="{Binding CheckForUpdatesCommand}"
+                        HorizontalAlignment="Right" Margin="0,2,-4,0"
+                        Visibility="{Binding CanLookForUpdates, Converter={StaticResource Visible}}"
+                        ToolTip="Cerca subito una versione nuova su GitHub e, se c'è, la scarica." />
                 <TextBlock Text="{Binding UpdateStatus}" Foreground="{StaticResource TextDimBrush}" FontSize="11.5"
                            HorizontalAlignment="Right" Margin="0,2,2,0" TextWrapping="Wrap" MaxWidth="320" TextAlignment="Right"
                            Visibility="{Binding HasUpdateStatus, Converter={StaticResource Visible}}" />

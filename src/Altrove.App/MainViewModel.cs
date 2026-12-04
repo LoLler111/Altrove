@@ -277,10 +277,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public string AppVersion => $"versione {UpdateService.CurrentVersion}";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsUpdateReady), nameof(UpdateLabel))]
+    [NotifyPropertyChangedFor(nameof(IsUpdateReady), nameof(UpdateLabel), nameof(CanLookForUpdates))]
+    [NotifyCanExecuteChangedFor(nameof(CheckForUpdatesCommand))]
     private string? _updateReadyVersion;
 
     public bool IsUpdateReady => UpdateReadyVersion is not null;
+
+    /// <summary>The check button shows until a new version is downloaded; then the update button takes its place.</summary>
+    public bool CanLookForUpdates => !IsUpdateReady;
     public string UpdateLabel => $"Aggiorna alla {UpdateReadyVersion}";
 
     /// <summary>What the update in the background is doing, under the version; null when there is nothing to say.</summary>
@@ -306,8 +310,34 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    /// <summary>The button under the version: checks now, without waiting for the next check in the background.</summary>
+    [RelayCommand(CanExecute = nameof(CanCheckForUpdates))]
+    private async Task CheckForUpdates()
+    {
+        if (!_updates.CanUpdate)
+        {
+            UpdateStatus = "Questa copia non si aggiorna da sola: installa Altrove con Altrove-win-Setup.exe da GitHub.";
+            return;
+        }
+        await CheckForUpdatesOnceAsync();
+    }
+
+    private bool CanCheckForUpdates() => !_checkingUpdates && UpdateReadyVersion is null;
+
+    private bool _checkingUpdates;
+
+    private void SetCheckingUpdates(bool value) => Application.Current?.Dispatcher.Invoke(() =>
+    {
+        _checkingUpdates = value;
+        CheckForUpdatesCommand.NotifyCanExecuteChanged();
+    });
+
     private async Task CheckForUpdatesOnceAsync()
     {
+        // The button and the check every few hours never run at the same time.
+        if (_checkingUpdates)
+            return;
+        SetCheckingUpdates(true);
         void Say(string? text) => Application.Current?.Dispatcher.BeginInvoke(() => UpdateStatus = text);
         Say("Controllo aggiornamenti…");
         try
@@ -342,6 +372,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             App.Log($"Controllo aggiornamenti non riuscito: {ex.Message}");
             Say($"Controllo aggiornamenti non riuscito: riprovo più tardi.");
+        }
+        finally
+        {
+            SetCheckingUpdates(false);
         }
     }
 
