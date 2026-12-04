@@ -1,6 +1,5 @@
 package com.altrove.app
 
-import com.altrove.app.update.AppRelease
 import com.altrove.app.update.AppUpdater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,24 +8,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppUpdaterTest {
-    private fun release(tag: String, draft: Boolean = false, apk: Boolean = true) = """
-        {"tag_name":"$tag","draft":$draft,"prerelease":false,"name":"Altrove","assets":[
-          {"name":"Altrove-win-Setup.exe","size":1,"browser_download_url":"https://example/setup"}
-          ${if (apk) """,{"name":"Altrove-android.apk","size":12345,"browser_download_url":"https://example/apk"}""" else ""}
-        ]}
-    """.trimIndent()
-
-    @Test
-    fun newer_release_with_an_apk_is_an_update() {
-        assertEquals(AppRelease("0.3.0", "https://example/apk", 12345), AppUpdater.parseLatest(release("v0.3.0"), "0.2.0"))
+    // Same shape as the releases.win.json that vpk writes (only the fields read here, plus unknown ones).
+    private fun feed(vararg assets: Pair<String, String>) = assets.joinToString(",", """{"Assets":[""", "]}") { (version, type) ->
+        """{"PackageId":"Altrove","Version":"$version","Type":"$type","FileName":"Altrove-$version-${type.lowercase()}.nupkg","Size":1}"""
     }
 
     @Test
-    fun same_older_draft_or_apk_less_releases_are_not() {
-        assertNull(AppUpdater.parseLatest(release("v0.2.0"), "0.2.0"))
-        assertNull(AppUpdater.parseLatest(release("v0.1.9"), "0.2.0"))
-        assertNull(AppUpdater.parseLatest(release("v0.3.0", draft = true), "0.2.0"))
-        assertNull(AppUpdater.parseLatest(release("v0.3.0", apk = false), "0.2.0"))
+    fun latest_version_is_the_highest_full_package() {
+        assertEquals("0.7.3", AppUpdater.latestVersion(feed("0.7.3" to "Full", "0.7.3" to "Delta")))
+        assertEquals("0.10.0", AppUpdater.latestVersion(feed("0.9.3" to "Full", "0.10.0" to "Full", "0.8.0" to "Full")))
+        assertEquals("0.7.2", AppUpdater.latestVersion(feed("0.7.2" to "Full", "0.7.3" to "Delta")))
+    }
+
+    @Test
+    fun feed_without_full_packages_has_no_version() {
+        assertNull(AppUpdater.latestVersion(feed()))
+        assertNull(AppUpdater.latestVersion(feed("0.7.3" to "Delta")))
+        assertNull(AppUpdater.latestVersion("{}"))
     }
 
     @Test

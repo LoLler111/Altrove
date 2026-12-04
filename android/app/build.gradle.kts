@@ -36,9 +36,10 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
-        // Where the in-app update looks for the latest release; -PupdateUrl=... points a test build elsewhere.
+        // Folder of the latest release's files (not the rate-limited REST API); -PupdateUrl=... points a test build
+        // at a folder like artifacts\releases served over HTTP.
         val updateUrl = providers.gradleProperty("updateUrl")
-            .getOrElse("https://api.github.com/repos/LoLler111/Altrove/releases/latest")
+            .getOrElse("https://github.com/LoLler111/Altrove/releases/latest/download/")
         buildConfigField("String", "LATEST_RELEASE_URL", "\"$updateUrl\"")
     }
 

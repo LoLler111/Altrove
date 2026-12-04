@@ -115,11 +115,14 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   sotto la versione (`MainViewModel.UpdateStatus`), dove «Controlla aggiornamenti» (`CheckForUpdatesCommand`) controlla subito. Prova locale: `ALTROVE_UPDATE_SOURCE=<cartella di artifacts\releases>`.
 - Android: pacchetto `com.altrove.app` (definitivo). Niente aggiornamento dentro l'app: niente `REQUEST_INSTALL_PACKAGES`
   né download di APK (un'app che installa altre app insospettisce Play Protect). Solo «Controlla aggiornamenti»
-  (`ui/UpdateSection.kt`, nel pannello e nella schermata d'attesa): `update/UpdateController` legge `releases/latest` di GitHub
-  quando glielo si chiede e, se c'è una versione nuova, apre subito il link diretto all'APK nel browser, che lo scarica e lo
-  passa all'installer di Android (se il controllo fallisce, `releases/latest/download/Altrove-android.apk`). Chiave in `~/.altrove` (o variabili `ALTROVE_KEYSTORE*` in CI): senza, l'APK di
+  (`ui/UpdateSection.kt`, nel pannello e nella schermata d'attesa): `update/UpdateController` legge, quando glielo si chiede,
+  `releases/latest/download/releases.win.json` (lo stesso feed di Velopack) e, se c'è una versione nuova, apre subito nel browser
+  `releases/latest/download/Altrove-android.apk`, che lo scarica e lo passa all'installer di Android (anche se il controllo fallisce).
+  Mai l'API REST di GitHub (`api.github.com`): senza token permette 60 richieste l'ora per indirizzo IP, in comune fra tutti i
+  dispositivi dietro lo stesso router; i link `releases/latest/download/…` non hanno quel limite. Vale anche per Windows
+  (`UpdateService` usa `SimpleWebSource` sulla stessa cartella, non `GithubSource`). Chiave in `~/.altrove` (o variabili `ALTROVE_KEYSTORE*` in CI): senza, l'APK di
   release esce firmato debug e non aggiorna quello pubblicato. Prova locale: build debug con
-  `-PupdateUrl=http://10.0.2.2:8765/latest.json` (HTTP in chiaro permesso solo in `src/debug`).
+  `-PupdateUrl=http://10.0.2.2:8765/` e `artifacts\releases` servita lì (`python -m http.server 8765`; HTTP in chiaro permesso solo in `src/debug`).
 
 ## Test
 - `dotnet test tests/Altrove.Core.Tests`; Android: `./gradlew testDebugUnitTest` (JDK di Android Studio).

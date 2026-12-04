@@ -10,21 +10,30 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** A GitHub release newer than this app, with the APK attached to it. */
-data class AppRelease(val version: String, val apkUrl: String, val apkSize: Long)
+data class AppRelease(val version: String, val apkUrl: String)
 
 /**
  * Finds the latest release of the public repository and its APK, which the browser downloads (not the app).
  * The Windows app updates from the same releases, and both carry the same version number (version.txt).
+ *
+ * [releaseFolder] is GitHub's `releases/latest/download/` link, not the REST API: the API allows 60 requests an hour
+ * per IP address without a token (shared by every device behind the same router), these file links have no such limit.
+ * The version comes from the Velopack feed (`releases.win.json`) the Windows app reads too; the release workflow adds
+ * the APK before the release stops being a draft, so the latest release always has one.
+ * A folder holding the output of publish.ps1 (artifacts\releases), served over HTTP, works the same way.
  */
-class AppUpdater(private val latestReleaseUrl: String) {
-    /** The latest release when it is newer than [currentVersion] and has an APK; otherwise null. */
+class AppUpdater(releaseFolder: String) {
+    private val folder = releaseFolder.trimEnd('/') + "/"
+
+    /** The latest release when it is newer than [currentVersion]; otherwise null. */
     suspend fun findUpdate(currentVersion: String): AppRelease? = withContext(Dispatchers.IO) {
-        val connection = open(latestReleaseUrl).apply { setRequestProperty("Accept", "application/vnd.github+json") }
+        val connection = open(folder + FEED)
         try {
             // 404: no release published yet.
             if (connection.responseCode == 404) return@withContext null
             if (connection.responseCode != 200) throw IOException("GitHub ha risposto ${connection.responseCode}.")
-            parseLatest(connection.inputStream.bufferedReader().use { it.readText() }, currentVersion)
+            val latest = latestVersion(connection.inputStream.bufferedReader().use { it.readText() })
+            if (latest == null || !isNewer(latest, currentVersion)) null else AppRelease(latest, folder + APK)
         } finally {
             connection.disconnect()
         }
@@ -33,36 +42,29 @@ class AppUpdater(private val latestReleaseUrl: String) {
     private fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 15_000
         readTimeout = 60_000
+        // latest/download/... redirects to the release's file, then to GitHub's file host.
         instanceFollowRedirects = true
         setRequestProperty("User-Agent", "Altrove-Android")
     }
 
     @Serializable
-    private data class GithubRelease(
-        @SerialName("tag_name") val tagName: String,
-        val draft: Boolean = false,
-        val prerelease: Boolean = false,
-        val assets: List<GithubAsset> = emptyList(),
-    )
+    private data class Feed(@SerialName("Assets") val assets: List<FeedAsset> = emptyList())
 
     @Serializable
-    private data class GithubAsset(
-        val name: String,
-        val size: Long = 0,
-        @SerialName("browser_download_url") val downloadUrl: String,
-    )
+    private data class FeedAsset(@SerialName("Version") val version: String, @SerialName("Type") val type: String = "")
 
     companion object {
+        const val FEED = "releases.win.json"
+        const val APK = "Altrove-android.apk"
+
         private val json = Json { ignoreUnknownKeys = true }
 
-        /** The release in GitHub's "latest release" answer, if it is newer and carries an APK. */
-        fun parseLatest(text: String, currentVersion: String): AppRelease? {
-            val release = json.decodeFromString(GithubRelease.serializer(), text)
-            val version = release.tagName.removePrefix("v")
-            val apk = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-            return if (release.draft || release.prerelease || apk == null || !isNewer(version, currentVersion)) null
-            else AppRelease(version, apk.downloadUrl, apk.size)
-        }
+        /** Highest version of a full package in a Velopack feed (`releases.win.json`); null when it has none. */
+        fun latestVersion(text: String): String? =
+            json.decodeFromString(Feed.serializer(), text).assets
+                .filter { it.type.equals("Full", ignoreCase = true) }
+                .map { it.version }
+                .reduceOrNull { best, v -> if (isNewer(v, best)) v else best }
 
         /** Compares dotted versions number by number: "0.10.0" is newer than "0.9.3". */
         fun isNewer(candidate: String, current: String): Boolean {

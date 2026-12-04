@@ -73,6 +73,6 @@ class UpdateController(private val context: Context) {
 
     private companion object {
         // GitHub's direct link to a file of the latest release: also when the check failed.
-        const val LATEST_APK = "https://github.com/LoLler111/Altrove/releases/latest/download/Altrove-android.apk"
+        val LATEST_APK = BuildConfig.LATEST_RELEASE_URL.trimEnd('/') + "/" + AppUpdater.APK
     }
 }
