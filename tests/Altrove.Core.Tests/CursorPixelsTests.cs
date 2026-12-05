@@ -60,4 +60,19 @@ public class CursorPixelsTests
         Assert.Null(CursorShape.Decode(packet.AsSpan(0, 12)));
         Assert.Null(CursorShape.Decode(VideoPacket.Encode([0, 0, 0, 1, 0x65], 1, VideoPacketFlags.Keyframe)));
     }
+
+    [Fact]
+    public void A_pointer_that_inverts_the_screen_goes_in_the_picture()
+    {
+        var arrow = new CursorShape(1, 2, 1, 0, 0, 1, 0, [0, 0, 0, 255, 255, 255, 255, 255]);
+        var beam = new CursorShape(2, 2, 1, 0, 0, 1, 0, [0, 0, 0, 0, 255, 255, 255, 0]);
+        Assert.False(arrow.HasInvert);
+        Assert.True(beam.HasInvert);
+
+        var position = new CursorMessage(2, 0.25, 0.5, true);
+        Assert.Equal((position with { Visible = false }, true), CursorRoute.For(position, shapeInverts: true));
+        Assert.Equal((position, false), CursorRoute.For(position, shapeInverts: false));
+        // Hidden by Windows: nobody draws it.
+        Assert.Equal((position with { Visible = false }, false), CursorRoute.For(position with { Visible = false }, shapeInverts: true));
+    }
 }

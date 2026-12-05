@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.widget.FrameLayout
 import android.view.View
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -300,12 +301,16 @@ private fun VideoScreen(receiver: ReceiverController, state: ReceiverState.Strea
                     val view = if (onTv) {
                         View(context).apply { setBackgroundColor(AltroveColors.Panel2.toArgb()) }
                     } else {
-                        SurfaceView(context).apply {
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: SurfaceHolder) = receiver.attachSurface(holder.surface)
-                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-                                override fun surfaceDestroyed(holder: SurfaceHolder) = receiver.detachSurface(holder.surface)
+                        // The video, and over it the PC's pointer when this device draws it.
+                        FrameLayout(context).apply {
+                            addView(SurfaceView(context).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) = receiver.attachSurface(holder.surface)
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) = receiver.detachSurface(holder.surface)
+                                })
                             })
+                            addView(CursorOverlayView(context, receiver.cursor))
                         }
                     }
                     // On the picture: fingers go to the PC as touches or as a trackpad; with neither, a tap opens the panel.

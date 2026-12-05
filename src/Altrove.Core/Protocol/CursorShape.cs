@@ -20,6 +20,21 @@ public sealed record CursorShape(int Id, int Width, int Height, int HotX, int Ho
     public static bool IsInvert(ReadOnlySpan<byte> rgba) => rgba[3] == 0 && rgba[0] == 255 && rgba[1] == 255 && rgba[2] == 255;
 
     /// <summary>
+    /// Some pixel inverts the screen (the text cursor). A receiver draws the pointer over a video it cannot read back,
+    /// so the sender puts these pointers in the picture instead.
+    /// </summary>
+    public bool HasInvert
+    {
+        get
+        {
+            for (var i = 0; i + 3 < Rgba.Length; i += 4)
+                if (IsInvert(Rgba.AsSpan(i, 4)))
+                    return true;
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Binary kind 4: the usual 10-byte header with the shape's id where video has its instant, the sizes, then the
     /// pixels compressed with zlib (RFC 1950).
     /// </summary>

@@ -302,7 +302,12 @@ Il puntatore del PC, quando lo `start` aveva `cursor: true`. Arriva a ogni movim
   Se una forma manca, il ricevitore aspetta di riceverla.
 - `x`, `y`: dove sta il punto attivo del puntatore (hotspot) sull'immagine, da 0 a 1 come nei `touch`. Fuori da 0–1 quando
   il puntatore è su un altro schermo del PC: allora non si disegna.
-- `visible`: `false` quando Windows lo nasconde (mentre si scrive in certe app, durante il tocco, nei giochi).
+- `visible`: `false` quando Windows lo nasconde (mentre si scrive in certe app, durante il tocco, nei giochi), e quando
+  il trasmettitore lo mette nell'immagine (vedi sotto).
+
+I puntatori che invertono lo schermo (il cursore di testo, certi puntatori in bianco e nero) il ricevitore non li può
+disegnare uguali: il video non lo può rileggere per invertirlo. Per quelli il trasmettitore rimette il puntatore
+nell'immagine e manda `visible: false`; tornato un puntatore normale, lo toglie di nuovo dall'immagine.
 
 Il ricevitore disegna la forma con il suo hotspot in (`x`, `y`), grande `cursorScale` pixel dell'immagine per pixel della
 forma: così ha esattamente la misura e l'aspetto che ha sullo schermo del PC, anche con puntatori personalizzati, ingranditi

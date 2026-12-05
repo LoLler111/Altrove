@@ -27,6 +27,7 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
 
     private readonly MonitorInfo _monitor;
     private readonly bool _preferSoftware;
+    private volatile bool _includeCursor;
     private readonly object _lock = new();
     private EncoderSettings? _settings;
     private GraphicsDevice? _device;
@@ -42,10 +43,29 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
     private int _recovering;
     private int _recoveries;
 
-    public ScreenVideoSource(MonitorInfo monitor, bool preferSoftware = false)
+    /// <param name="includeCursor">False when the receiver draws the pointer itself (<c>CursorTracker</c>): it is left out of the picture.</param>
+    public ScreenVideoSource(MonitorInfo monitor, bool preferSoftware = false, bool includeCursor = true)
     {
         _monitor = monitor;
         _preferSoftware = preferSoftware;
+        _includeCursor = includeCursor;
+    }
+
+    /// <summary>
+    /// The pointer in the picture or not, while streaming: a receiver that draws it itself still gets in the picture the
+    /// pointers it cannot draw (those that invert the screen).
+    /// </summary>
+    public void SetCursorInImage(bool include)
+    {
+        _includeCursor = include;
+        try
+        {
+            _capture?.SetIncludeCursor(include);
+        }
+        catch (Exception ex) when (ex is COMException or ObjectDisposedException or InvalidOperationException)
+        {
+            // the capture is being rebuilt: it picks the flag up from _includeCursor
+        }
     }
 
     public (int Width, int Height) SourceSize => _capture is { } c ? (c.Width, c.Height) : (_monitor.Width, _monitor.Height);
@@ -97,7 +117,7 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
             _scheduler = scheduler;
             _wakeTimer = new Timer(OnWake, scheduler, Timeout.Infinite, Timeout.Infinite);
             _stallFrames = Math.Max(30, settings.Fps * 2);
-            _capture = new ScreenCapture(device, _monitor);
+            _capture = new ScreenCapture(device, _monitor, _includeCursor);
             _capture.SetMinimumInterval(FramePacer.CaptureInterval(settings.Fps));
             _capture.FrameArrived += OnFrame;
             _capture.Start();

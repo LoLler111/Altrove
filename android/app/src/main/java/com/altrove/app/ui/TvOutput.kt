@@ -118,7 +118,7 @@ private class TvPresentation(
                 override fun surfaceDestroyed(holder: SurfaceHolder) = receiver.detachSurface(holder.surface)
             })
         }
-        frame = LetterboxFrame(context, video).apply {
+        frame = LetterboxFrame(context, video, CursorOverlayView(context, receiver.cursor)).apply {
             setBackgroundColor(Color.BLACK)
             keepScreenOn = true
             setPicture(streamWidth, streamHeight)
@@ -133,13 +133,13 @@ private class TvPresentation(
     }
 }
 
-/** One child, centered, in the picture's shape. */
-private class LetterboxFrame(context: android.content.Context, private val child: View) : ViewGroup(context) {
+/** Its children one over the other (the video, the pointer), centered, in the picture's shape. */
+private class LetterboxFrame(context: android.content.Context, vararg children: View) : ViewGroup(context) {
     private var pictureWidth = 16
     private var pictureHeight = 9
 
     init {
-        addView(child)
+        children.forEach(::addView)
     }
 
     fun setPicture(width: Int, height: Int) {
@@ -153,13 +153,18 @@ private class LetterboxFrame(context: android.content.Context, private val child
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val height = MeasureSpec.getSize(heightMeasureSpec)
         val (w, h) = Letterbox.fit(pictureWidth, pictureHeight, width, height)
-        child.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+        for (i in 0 until childCount) {
+            getChildAt(i).measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+        }
         setMeasuredDimension(width, height)
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        val x = (r - l - child.measuredWidth) / 2
-        val y = (b - t - child.measuredHeight) / 2
-        child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val x = (r - l - child.measuredWidth) / 2
+            val y = (b - t - child.measuredHeight) / 2
+            child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
+        }
     }
 }

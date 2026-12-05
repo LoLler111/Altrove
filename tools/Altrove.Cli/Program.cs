@@ -21,6 +21,8 @@ using Altrove.Core.Streaming;
 //          send: --pin 123456 (the PIN the receiver shows the first time)  --adaptive (bitrate follows the network)
 //          record|send: --low-latency ("Riduci la latenza al minimo": fastest preset, short queues)
 //          record|send: --hevc (H.265 where the GPU encodes it; record then saves .h265 and skips the decode check)
+//          send: --cursor (the receiver draws the pointer, if it can)
+//   altrove-cli cursor [--seconds N] [--monitor N]   every pointer shape seen, saved as cursor-<id>.png
 
 SetProcessDpiAwarenessContext(-4); // per-monitor v2: real pixel sizes
 Console.OutputEncoding = Encoding.UTF8;
@@ -51,6 +53,7 @@ try
         "mic-selftest" => MicSelfTest(),
         "mic-tone" => await MicTone(options),
         "stress" => await Stress(options),
+        "cursor" => await CursorDump(options),
         _ => Usage(),
     };
 }
@@ -62,7 +65,7 @@ catch (Exception ex)
 
 static int Usage()
 {
-    Console.WriteLine("Comandi: list | record | discover | send <host[:port]> | fake-receiver");
+    Console.WriteLine("Comandi: list | record | discover | send <host[:port]> | fake-receiver | cursor");
     return 2;
 }
 
@@ -543,15 +546,55 @@ static async Task<int> Send(Options options)
         (s.DescribeLatency() is { } latency ? $", {latency}" : s.SenderMs is { } pc ? $", PC {pc:0} ms" : ""));
 
     H264Encoder.SimulateFailures(options.SimulateFailures, options.SimulateStall);
-    await using var source = new ScreenVideoSource(monitor, options.Software);
+    var drawsCursor = options.Cursor && session.Receiver.Supports(Features.Cursor);
+    if (options.Cursor && !drawsCursor)
+        Console.WriteLine($"{session.Receiver.Name} non disegna il puntatore: resta nell'immagine.");
+    await using var source = new ScreenVideoSource(monitor, options.Software, includeCursor: !drawsCursor);
     source.Recovered += r => Console.WriteLine($"Ripiego: «{r.Before}» → «{r.After}» ({r.Error.Message})");
-    await session.StartAsync(source, settings, StreamModes.Mirror, CancellationToken.None);
+    using var tracker = drawsCursor ? new Altrove.Capture.Input.CursorTracker(monitor) : null;
+    if (tracker is not null)
+    {
+        tracker.Changed += (position, inImage) =>
+        {
+            source.SetCursorInImage(inImage);
+            session.SendCursor(position, session.HasCursorShape(position.Shape) ? null : tracker.Shape(position.Shape));
+        };
+        tracker.Failed += error => Console.Error.WriteLine($"Puntatore: {error}");
+    }
+    await session.StartAsync(source, settings, StreamModes.Mirror, CancellationToken.None, drawsCursor ? (double)width / monitor.Width : null);
+    tracker?.Start();
     Console.WriteLine($"Trasmetto {width}×{height} @ {options.Fps} con {source.EncoderName}");
     var finished = await Task.WhenAny(closed.Task, Task.Delay(TimeSpan.FromSeconds(options.Seconds)));
     if (finished != closed.Task)
         await session.StopAsync();
     Console.WriteLine(await closed.Task);
     return 0;
+}
+
+// The pointer as the receiver gets it: each shape Windows shows during the seconds given, as a PNG (animated cursors
+// with their frames one under the other), to compare with the screen.
+static async Task<int> CursorDump(Options options)
+{
+    var monitor = PickMonitor(options);
+    var seconds = options.Seconds;
+    Console.WriteLine($"Per {seconds} s salvo ogni forma del puntatore su {monitor.DisplayName}: passa sopra testo, link, bordi delle finestre…");
+    using var tracker = new Altrove.Capture.Input.CursorTracker(monitor);
+    var saved = new HashSet<int>();
+    tracker.Changed += (position, inImage) =>
+    {
+        if (!saved.Add(position.Shape) || tracker.Shape(position.Shape) is not { } shape)
+            return;
+        var file = Path.GetFullPath($"cursor-{shape.Id}.png");
+        File.WriteAllBytes(file, Png.Encode(shape.Width, shape.Height * shape.Frames, shape.Rgba));
+        Console.WriteLine($"  forma {shape.Id}: {shape.Width}×{shape.Height}, hotspot {shape.HotX},{shape.HotY}" +
+            (shape.Frames > 1 ? $", {shape.Frames} fotogrammi ogni {shape.FrameMs} ms" : "") +
+            (inImage ? ", inverte lo schermo (va nell'immagine)" : "") + $" → {file}");
+    };
+    tracker.Failed += error => Console.Error.WriteLine($"Puntatore: {error}");
+    tracker.Start();
+    await Task.Delay(TimeSpan.FromSeconds(seconds));
+    Console.WriteLine($"{saved.Count} forme.");
+    return saved.Count > 0 ? 0 : 1;
 }
 
 static async Task<int> FakeReceiver(Options options)
@@ -654,7 +697,7 @@ static extern bool SetProcessDpiAwarenessContext(nint value);
 
 internal sealed record Options(int Seconds, int Fps, int Height, int Kbps, bool Software, int Monitor, string Out, int Port, string? Positional,
     string? Display = null, int SimulateFailures = 0, bool SimulateStall = false, string? Pin = null, bool Adaptive = false, bool LowLatency = false,
-    string Codec = VideoCodecs.H264)
+    string Codec = VideoCodecs.H264, bool Cursor = false)
 {
     public static Options Parse(string[] args)
     {
@@ -664,6 +707,7 @@ internal sealed record Options(int Seconds, int Fps, int Height, int Kbps, bool 
         var adaptive = false;
         var lowLatency = false;
         var codec = VideoCodecs.H264;
+        var cursor = false;
         var output = "altrove-test.h264";
         string? positional = null, display = null, pin = null;
         for (var i = 0; i < args.Length; i++)
@@ -686,10 +730,11 @@ internal sealed record Options(int Seconds, int Fps, int Height, int Kbps, bool 
                 case "--adaptive": adaptive = true; break;
                 case "--low-latency": lowLatency = true; break;
                 case "--hevc": codec = VideoCodecs.Hevc; break;
+                case "--cursor": cursor = true; break;
                 default: positional = args[i]; break;
             }
         }
-        return new Options(seconds, fps, height, kbps, software, monitor, output, port, positional, display, simulate, stall, pin, adaptive, lowLatency, codec);
+        return new Options(seconds, fps, height, kbps, software, monitor, output, port, positional, display, simulate, stall, pin, adaptive, lowLatency, codec, cursor);
     }
 }
 
@@ -780,4 +825,57 @@ internal static class Dns
 
     [DllImport("dnsapi.dll")]
     public static extern uint DnsServiceDeRegister(ref RegisterRequest request, IntPtr cancel);
+}
+
+/// <summary>The smallest PNG writer: 8-bit RGBA, no filters.</summary>
+internal static class Png
+{
+    private static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(n =>
+    {
+        var c = (uint)n;
+        for (var k = 0; k < 8; k++)
+            c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+        return c;
+    }).ToArray();
+
+    public static byte[] Encode(int width, int height, byte[] rgba)
+    {
+        using var output = new MemoryStream();
+        output.Write([0x89, (byte)'P', (byte)'N', (byte)'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        var header = new byte[13];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(header, width);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
+        header[8] = 8; // bits per channel
+        header[9] = 6; // RGBA
+        Chunk(output, "IHDR", header);
+        using (var raw = new MemoryStream())
+        {
+            using (var zlib = new System.IO.Compression.ZLibStream(raw, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            {
+                for (var y = 0; y < height; y++)
+                {
+                    zlib.WriteByte(0); // no filter
+                    zlib.Write(rgba, y * width * 4, width * 4);
+                }
+            }
+            Chunk(output, "IDAT", raw.ToArray());
+        }
+        Chunk(output, "IEND", []);
+        return output.ToArray();
+    }
+
+    private static void Chunk(Stream output, string type, byte[] data)
+    {
+        var length = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(length, data.Length);
+        output.Write(length);
+        var body = Encoding.ASCII.GetBytes(type).Concat(data).ToArray();
+        output.Write(body);
+        var crc = 0xFFFFFFFFu;
+        foreach (var b in body)
+            crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        var tail = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(tail, crc ^ 0xFFFFFFFFu);
+        output.Write(tail);
+    }
 }

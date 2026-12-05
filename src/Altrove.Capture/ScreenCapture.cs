@@ -10,7 +10,8 @@ using WinRT;
 namespace Altrove.Capture;
 
 /// <summary>
-/// Captures one monitor with Windows.Graphics.Capture, mouse pointer included. Each frame is handed out
+/// Captures one monitor with Windows.Graphics.Capture, mouse pointer included unless the receiver draws it itself.
+/// Each frame is handed out
 /// as a BGRA texture that is only valid during the callback.
 /// </summary>
 public sealed class ScreenCapture : IDisposable
@@ -18,12 +19,14 @@ public sealed class ScreenCapture : IDisposable
     private readonly GraphicsDevice _device;
     private readonly GraphicsCaptureItem _item;
     private readonly Direct3D11CaptureFramePool _pool;
-    private readonly GraphicsCaptureSession _session;
+    private GraphicsCaptureSession _session;
+    private TimeSpan? _minimumInterval;
+    private bool _started;
     private readonly object _lock = new();
     private SizeInt32 _size;
     private bool _disposed;
 
-    public ScreenCapture(GraphicsDevice device, MonitorInfo monitor)
+    public ScreenCapture(GraphicsDevice device, MonitorInfo monitor, bool includeCursor = true)
     {
         if (!GraphicsCaptureSession.IsSupported())
             throw new PlatformNotSupportedException("Questa versione di Windows non permette di catturare lo schermo.");
@@ -40,9 +43,35 @@ public sealed class ScreenCapture : IDisposable
         _size = _item.Size;
         _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device.WinRtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, _size);
         _pool.FrameArrived += OnFrameArrived;
-        _session = _pool.CreateCaptureSession(_item);
-        _session.IsCursorCaptureEnabled = true;
-        TryDisableBorder(_session);
+        _session = CreateSession(includeCursor);
+    }
+
+    private GraphicsCaptureSession CreateSession(bool includeCursor)
+    {
+        var session = _pool.CreateCaptureSession(_item);
+        session.IsCursorCaptureEnabled = includeCursor;
+        TryDisableBorder(session);
+        if (_minimumInterval is { } interval)
+            SetMinimumInterval(session, interval);
+        return session;
+    }
+
+    /// <summary>
+    /// Puts the pointer in the picture or takes it out. The capture starts again, so the next frame shows the change
+    /// even on a still screen (otherwise a pointer drawn in the last frame would stay there).
+    /// </summary>
+    public void SetIncludeCursor(bool includeCursor)
+    {
+        lock (_lock)
+        {
+            if (_disposed || _session.IsCursorCaptureEnabled == includeCursor)
+                return;
+            var old = _session;
+            _session = CreateSession(includeCursor);
+            if (_started)
+                _session.StartCapture();
+            old.Dispose();
+        }
     }
 
     public int Width => _size.Width;
@@ -57,16 +86,29 @@ public sealed class ScreenCapture : IDisposable
     /// <summary>Lowest time between two frames, from Windows 11 24H2; earlier versions deliver up to the refresh rate.</summary>
     public void SetMinimumInterval(TimeSpan interval)
     {
+        _minimumInterval = interval;
+        SetMinimumInterval(_session, interval);
+    }
+
+    private static void SetMinimumInterval(GraphicsCaptureSession session, TimeSpan interval)
+    {
         try
         {
-            _session.MinUpdateInterval = interval;
+            session.MinUpdateInterval = interval;
         }
         catch (Exception ex) when (ex is NotImplementedException or InvalidCastException or COMException or EntryPointNotFoundException)
         {
         }
     }
 
-    public void Start() => _session.StartCapture();
+    public void Start()
+    {
+        lock (_lock)
+        {
+            _started = true;
+            _session.StartCapture();
+        }
+    }
 
     private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args)
     {

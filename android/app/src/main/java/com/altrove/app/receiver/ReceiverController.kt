@@ -24,6 +24,8 @@ import com.altrove.app.protocol.Features
 import com.altrove.app.protocol.StreamSettings
 import com.altrove.app.protocol.Touch
 import com.altrove.app.protocol.ControlMessage
+import com.altrove.app.protocol.Cursor
+import com.altrove.app.protocol.CursorShape
 import com.altrove.app.protocol.DisplayInfo
 import com.altrove.app.protocol.Hello
 import com.altrove.app.protocol.Keyframe
@@ -214,7 +216,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
             codecs = videoCodecs,
             maxWidth = maxStreamSize().first,
             maxHeight = maxStreamSize().second,
-            features = listOfNotNull(Features.TEXT_INPUT, Features.PAIRING.takeIf { _requirePin.value }),
+            features = listOfNotNull(Features.TEXT_INPUT, Features.CURSOR, Features.PAIRING.takeIf { _requirePin.value }),
             audioCodecs = audioCodecs,
         )
         connection.send(Messages.encode(hello))
@@ -268,6 +270,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
                 }
             }
             is Ping -> server.sendTo(connection, Pong(message.t))
+            is Cursor -> cursor.move(message)
             is Bye -> connection.close()
             else -> Unit
         }
@@ -511,6 +514,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
                     setStream(message)
                     startDecoder()
                 }
+                cursor.start(message.cursor == true, message.cursorScale, message.width)
                 _state.value = ReceiverState.Streaming(senderName, message.width, message.height, message.fps)
                 startStats()
             }
@@ -520,6 +524,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
                     decoder = null
                     setStream(null)
                 }
+                cursor.stop(forgetShapes = false)
                 _state.value = ReceiverState.Connected(senderName)
             }
             is Ping -> connection.send(Messages.encode(Pong(message.t)))
@@ -542,6 +547,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
             is TextInput -> if (_autoKeyboard.value && acceptsKeys) {
                 _textFocus.value = TextFocus(message.active, ++textFocusSerial)
             }
+            is Cursor -> cursor.move(message)
             is Bye -> connection.close()
             else -> Unit
         }
@@ -551,6 +557,11 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
     private var player: AudioPlayer? = null
     private val audioCodecs by lazy { AudioPlayer.supportedCodecs() }
     private val videoCodecs by lazy { VideoDecoder.supportedCodecs() }
+
+    /** The PC's pointer, when this device draws it (the `start` said `cursor: true`). */
+    val cursor = RemoteCursor()
+
+    override fun onCursorShape(connection: WebSocket, shape: CursorShape) = cursor.addShape(shape)
 
     override fun onAudio(connection: WebSocket, data: ByteArray, offset: Int, length: Int) {
         synchronized(lock) { player }?.submit(data, offset, length)
@@ -609,6 +620,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
 
     override fun onSenderDisconnected(connection: WebSocket) {
         clock.reset()
+        cursor.stop(forgetShapes = true)
         releaseAudio()
         releaseMic(tellSender = false)
         statsJob?.cancel()

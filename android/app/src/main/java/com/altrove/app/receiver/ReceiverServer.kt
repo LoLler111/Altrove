@@ -5,6 +5,7 @@ import com.altrove.app.protocol.Bye
 import com.altrove.app.protocol.ByeReasons
 import com.altrove.app.protocol.ControlMessage
 import com.altrove.app.protocol.Messages
+import com.altrove.app.protocol.CursorShape
 import com.altrove.app.protocol.VideoPacket
 import org.java_websocket.WebSocket
 import org.java_websocket.handshake.ClientHandshake
@@ -38,6 +39,7 @@ class ReceiverServer(
         fun onControl(connection: WebSocket, message: ControlMessage)
         fun onVideo(connection: WebSocket, packet: VideoPacket)
         fun onAudio(connection: WebSocket, data: ByteArray, offset: Int, length: Int)
+        fun onCursorShape(connection: WebSocket, shape: CursorShape)
         fun onSenderDisconnected(connection: WebSocket)
         fun onServerStarted(port: Int)
         fun onServerError(error: Exception)
@@ -119,6 +121,12 @@ class ReceiverServer(
             val bytes = ByteArray(message.remaining())
             message.get(bytes)
             listener.onAudio(connection, bytes, VideoPacket.HEADER_SIZE, bytes.size - VideoPacket.HEADER_SIZE)
+            return
+        }
+        if (message.remaining() > VideoPacket.HEADER_SIZE && message.get(message.position()).toInt() == VideoPacket.KIND_CURSOR) {
+            val bytes = ByteArray(message.remaining())
+            message.get(bytes)
+            CursorShape.parse(bytes)?.let { listener.onCursorShape(connection, it) }
             return
         }
         VideoPacket.parse(message)?.let { listener.onVideo(connection, it) }
