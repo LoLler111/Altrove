@@ -84,13 +84,19 @@ public sealed class SenderSession : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly object _lock = new();
     private readonly Queue<byte[]> _video = new();
-    private readonly Queue<string> _control = new();
+    // Text messages, and the cursor shapes (binary) that must reach the receiver before the cursor messages naming them.
+    private readonly Queue<object> _control = new();
     private readonly Queue<byte[]> _audio = new();
     private readonly SemaphoreSlim _wake = new(0);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     private IEncodedVideoSource? _source;
+    // What the receiver was last told is coming (start); a frame in another codec (HEVC fell back to H.264) gets a new one first.
+    private StartMessage? _announced;
     private int _queueLimit = MaxQueuedFrames;
+    // The newest pointer position not sent yet: only the latest counts, it never queues up behind a slow network.
+    private string? _cursor;
+    private readonly HashSet<int> _cursorShapesSent = [];
     private bool _waitingForKeyframe;
     private string? _finalMessage;
     private Task? _sendLoop, _receiveLoop, _pingLoop;
@@ -290,7 +296,11 @@ public sealed class SenderSession : IAsyncDisposable
     /// <summary>Raised on a network thread when the receiver asks to change settings.</summary>
     public event Action<ConfigureMessage>? ConfigureRequested;
 
-    public async Task StartAsync(IEncodedVideoSource source, EncoderSettings settings, string mode, CancellationToken token)
+    /// <param name="cursorScale">
+    /// Not null when the receiver draws the pointer (feature <see cref="Features.Cursor"/>): the picture comes without it, and
+    /// this is how many pixels of the picture make one pixel of the PC's screen (see <see cref="StartMessage"/>).
+    /// </param>
+    public async Task StartAsync(IEncodedVideoSource source, EncoderSettings settings, string mode, CancellationToken token, double? cursorScale = null)
     {
         if (_sendLoop is not null)
             throw new InvalidOperationException("Already streaming.");
@@ -299,14 +309,14 @@ public sealed class SenderSession : IAsyncDisposable
         _sendLoop = Task.Run(SendLoopAsync);
         _receiveLoop = Task.Run(ReceiveLoopAsync);
         _pingLoop = Task.Run(PingLoopAsync);
-        await SwitchSourceAsync(source, settings, mode, token);
+        await SwitchSourceAsync(source, settings, mode, token, cursorScale);
     }
 
     /// <summary>
     /// Streams from <paramref name="source"/> from now on, without closing the connection: the receiver gets a
     /// new start and restarts its decoder. The previous source is let go but not disposed: that is the caller's.
     /// </summary>
-    public async Task SwitchSourceAsync(IEncodedVideoSource source, EncoderSettings settings, string mode, CancellationToken token)
+    public async Task SwitchSourceAsync(IEncodedVideoSource source, EncoderSettings settings, string mode, CancellationToken token, double? cursorScale = null)
     {
         if (_sendLoop is null)
             throw new InvalidOperationException("Not started.");
@@ -319,7 +329,15 @@ public sealed class SenderSession : IAsyncDisposable
         _source = source;
         source.FrameEncoded += OnFrame;
         source.Failed += OnSourceFailed;
-        EnqueueControl(new StartMessage("h264", settings.Width, settings.Height, settings.Fps, mode, settings.LowLatency ? true : null));
+        var drawsCursor = cursorScale is not null && Receiver.Supports(Features.Cursor);
+        var start = new StartMessage(settings.Codec, settings.Width, settings.Height, settings.Fps, mode, settings.LowLatency ? true : null,
+            drawsCursor ? true : null, drawsCursor ? Math.Round(cursorScale!.Value, 4) : null);
+        lock (_lock)
+        {
+            _announced = start;
+            _control.Enqueue(start.ToJson());
+        }
+        _wake.Release();
         await source.StartAsync(settings with { BitrateKbps = _adaptive.CurrentKbps }, token);
     }
 
@@ -394,13 +412,22 @@ public sealed class SenderSession : IAsyncDisposable
         if (frame.IsKeyframe)
         {
             flags |= VideoPacketFlags.Keyframe;
-            if (H264.Describe(frame.Data).HasParameterSets)
+            if (VideoBitstream.Describe(frame.Codec, frame.Data).HasParameterSets)
                 flags |= VideoPacketFlags.ParameterSets;
         }
         var packet = VideoPacket.Encode(frame.Data.Span, frame.TimestampMicros, flags);
         var askKeyframe = false;
         lock (_lock)
         {
+            if (_announced is { } announced && announced.Codec != frame.Codec)
+            {
+                // The encoder is another codec than announced (no HEVC encoder, or it broke): a new start before its
+                // first frame, which is a keyframe, so the receiver sets up the right decoder.
+                _announced = announced with { Codec = frame.Codec };
+                _control.Enqueue(_announced.ToJson());
+                _video.Clear();
+                _waitingForKeyframe = true;
+            }
             if (frame.IsKeyframe)
                 _waitingForKeyframe = false;
             if (_waitingForKeyframe)
@@ -432,6 +459,40 @@ public sealed class SenderSession : IAsyncDisposable
         _wake.Release();
     }
 
+    /// <summary>The codec of the frames going out now, as the receiver was told in the last start.</summary>
+    public string? Codec
+    {
+        get
+        {
+            lock (_lock)
+                return _announced?.Codec;
+        }
+    }
+
+    /// <summary>
+    /// The PC's pointer (feature <see cref="Features.Cursor"/>): its shape goes out once per connection, before the first
+    /// position naming it; positions not sent yet are replaced by the newest.
+    /// </summary>
+    public void SendCursor(CursorMessage position, CursorShape? shape)
+    {
+        if (_closed != 0 || !Receiver.Supports(Features.Cursor))
+            return;
+        lock (_lock)
+        {
+            if (shape is not null && _cursorShapesSent.Add(shape.Id))
+                _control.Enqueue(shape.Encode());
+            _cursor = position.ToJson();
+        }
+        _wake.Release();
+    }
+
+    /// <summary>True when the receiver already has this shape: the caller need not render it again.</summary>
+    public bool HasCursorShape(int id)
+    {
+        lock (_lock)
+            return _cursorShapesSent.Contains(id);
+    }
+
     private void EnqueueControl(ControlMessage message)
     {
         lock (_lock)
@@ -454,9 +515,25 @@ public sealed class SenderSession : IAsyncDisposable
                     var isVideo = false;
                     lock (_lock)
                     {
-                        // Control first, then sound (small, and late sound is worse than a late frame), then video.
+                        // Control first, then the pointer, then sound (small, and late sound is worse than a late frame),
+                        // then video.
                         if (_control.Count > 0)
-                            text = _control.Dequeue();
+                        {
+                            switch (_control.Dequeue())
+                            {
+                                case string message:
+                                    text = message;
+                                    break;
+                                case byte[] binary:
+                                    packet = binary;
+                                    break;
+                            }
+                        }
+                        else if (_cursor is not null)
+                        {
+                            text = _cursor;
+                            _cursor = null;
+                        }
                         else if (_audio.Count > 0)
                             packet = _audio.Dequeue();
                         else if (_video.Count > 0)
@@ -672,6 +749,7 @@ public sealed class SenderSession : IAsyncDisposable
                     _video.Clear();
                     _control.Clear();
                     _audio.Clear();
+                    _cursor = null;
                     _finalMessage = bye;
                     _control.Enqueue(bye);
                 }

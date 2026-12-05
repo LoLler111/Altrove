@@ -93,6 +93,55 @@ public class ProtocolTests
         Assert.Equal(bareIdr, new ParameterSetCache().Complete(bareIdr).ToArray()); // nothing cached yet
     }
 
+    [Fact]
+    public void Codec_cursor_and_position_fields_round_trip_and_stay_out_when_unset()
+    {
+        var start = new StartMessage(VideoCodecs.Hevc, 1920, 1200, 60, StreamModes.Extend, Cursor: true, CursorScale: 1);
+        Assert.Equal(start, ControlMessage.Parse(start.ToJson()));
+        Assert.DoesNotContain("cursor", new StartMessage("h264", 1, 1, 60, StreamModes.Mirror).ToJson());
+
+        var configure = new ConfigureMessage(Codec: VideoCodecs.Hevc, Position: MonitorPositions.Left);
+        Assert.Equal("{\"type\":\"configure\",\"codec\":\"hevc\",\"position\":\"left\"}", configure.ToJson());
+        Assert.Equal(configure, ControlMessage.Parse(configure.ToJson()));
+
+        var choices = new SettingsChoices([StreamModes.Extend], [], [0], [60], [12000], Codecs: [VideoCodecs.H264, VideoCodecs.Hevc],
+            Positions: MonitorPositions.All);
+        var settings = Assert.IsType<SettingsMessage>(ControlMessage.Parse(
+            new SettingsMessage(StreamModes.Extend, null, 1200, 60, 12000, choices, Codec: VideoCodecs.Hevc, Position: MonitorPositions.Above).ToJson()));
+        Assert.Equal((VideoCodecs.Hevc, MonitorPositions.Above), (settings.Codec, settings.Position));
+        Assert.Equal(["right", "left", "above", "below"], settings.Choices.Positions!);
+
+        var cursor = new CursorMessage(3, 0.25, 0.5, true);
+        Assert.Equal("{\"type\":\"cursor\",\"shape\":3,\"x\":0.25,\"y\":0.5,\"visible\":true}", cursor.ToJson());
+        Assert.Equal(cursor, ControlMessage.Parse(cursor.ToJson()));
+    }
+
+    [Fact]
+    public void Hevc_labels_keyframes_and_parameter_sets_by_its_two_byte_headers()
+    {
+        // VPS (32), SPS (33), PPS (34), IDR_W_RADL (19): the type is bits 1–6 of the first header byte.
+        byte[] keyframe = [0, 0, 0, 1, 0x40, 1, 7, 0, 0, 0, 1, 0x42, 1, 8, 0, 0, 0, 1, 0x44, 1, 9, 0, 0, 0, 1, 0x26, 1, 3];
+        Assert.Equal((true, true), Hevc.Describe(keyframe));
+        Assert.Equal((true, true), VideoBitstream.Describe(VideoCodecs.Hevc, keyframe));
+        Assert.Equal((false, false), Hevc.Describe(new byte[] { 0, 0, 0, 1, 0x02, 1, 5 })); // TRAIL_R
+        Assert.Equal((true, false), Hevc.Describe(new byte[] { 0, 0, 0, 1, 0x2A, 1, 5 })); // CRA counts as a keyframe
+        // As H.264 the same bytes mean something else: the codec decides.
+        Assert.NotEqual(VideoBitstream.Describe(VideoCodecs.H264, keyframe), VideoBitstream.Describe(VideoCodecs.Hevc, keyframe));
+        Assert.Equal(7, Hevc.FillerBytes(new byte[] { 0, 0, 0, 1, 0x4C, 1, 0xFF, 0, 0, 0, 1, 0x02, 1 }));
+    }
+
+    [Fact]
+    public void Hevc_keyframe_without_parameter_sets_gets_vps_sps_and_pps()
+    {
+        var cache = new ParameterSetCache(VideoCodecs.Hevc);
+        byte[] first = [0, 0, 0, 1, 0x40, 1, 7, 0, 0, 0, 1, 0x42, 1, 8, 0, 0, 0, 1, 0x44, 1, 9, 0, 0, 0, 1, 0x26, 1, 3];
+        Assert.Equal(first, cache.Complete(first).ToArray());
+        byte[] delta = [0, 0, 0, 1, 0x02, 1, 4];
+        Assert.Equal(delta, cache.Complete(delta).ToArray());
+        byte[] bare = [0, 0, 0, 1, 0x28, 1, 5]; // IDR_N_LP
+        Assert.Equal(first[..21].Concat(bare).ToArray(), cache.Complete(bare).ToArray());
+    }
+
     [Theory]
     [InlineData(1920, 1080, 1920, 1080, 1920, 1080)]
     [InlineData(2560, 1440, 1920, 1200, 1920, 1080)]

@@ -11,13 +11,16 @@ public enum VideoPacketFlags : byte
 }
 
 /// <summary>
-/// One binary WebSocket message: a compressed frame with a 10-byte header (docs/PROTOCOLLO.md).
+/// One binary WebSocket message: a compressed frame (H.264 or HEVC, as the last start said) with a 10-byte header (docs/PROTOCOLLO.md).
 /// </summary>
 public static class VideoPacket
 {
     public const byte KindVideo = 1;
     public const byte KindAudio = 2;
     public const byte KindMic = 3;
+
+    /// <summary>A shape of the PC's pointer (<see cref="CursorShape"/>, feature <see cref="Features.Cursor"/>).</summary>
+    public const byte KindCursor = 4;
     public const int HeaderSize = 10;
 
     public static byte[] Encode(ReadOnlySpan<byte> accessUnit, long presentationMicros, VideoPacketFlags flags)

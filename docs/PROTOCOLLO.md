@@ -13,6 +13,9 @@ Il protocollo è lo stesso in tutti i casi; cambia solo chi apre la connessione:
 Una volta aperta la connessione WebSocket i messaggi sono identici: testo JSON per il controllo,
 binario per il video.
 
+Ogni connessione è un trasmettitore e un ricevitore. Dalla 0.8 il trasmettitore Windows può trasmettere a più ricevitori
+insieme (per esempio due tablet come due monitor estesi): sono connessioni indipendenti, ognuna con i suoi messaggi.
+
 ## Scoperta
 
 Il ricevitore si annuncia in mDNS/DNS-SD come servizio **`_altrove._tcp`** sulla sua porta.
@@ -64,6 +67,8 @@ Il ricevitore risponde con il suo `hello`, che dice anche cosa sa mostrare:
 ```
 - `display`: risoluzione dello schermo del ricevitore, in pixel reali.
 - `maxWidth` / `maxHeight`: il flusso più grande che il decoder regge (in orizzontale).
+- `codecs`: i formati video che il ricevitore sa decodificare: `h264` sempre, `hevc` (H.265, dalla 0.8) se ha un decoder
+  hardware per HEVC.
 - `audioCodecs` (dalla 0.4): i formati audio che il ricevitore sa riprodurre; senza, niente audio.
 
 Se `protocol` dell'altro è diverso dal proprio, si chiude con `bye` e `reason: "protocol"`.
@@ -86,6 +91,7 @@ Nel proprio `hello` ciascun lato può elencare le funzioni facoltative che gesti
 | `pairing` | trasmettitore | sa abbinarsi; un ricevitore che chiede l'abbinamento chiude con `bye` `update` chi non lo annuncia (dalla 0.5) |
 | `keyboard` | trasmettitore | accetta i messaggi `key`: il ricevitore scrive sul PC (dalla 0.5) |
 | `textInput` | ricevitore | accetta i messaggi `textInput`: apre la sua tastiera quando un tocco sul PC finisce in un campo di testo (dalla 0.6) |
+| `cursor` | ricevitore | disegna da sé il puntatore del PC, dai messaggi `cursor` e dalle forme (binario tipo 4) (dalla 0.8) |
 
 Un messaggio facoltativo si manda solo se l'altro lato ha annunciato la funzione. Chi non manda
 `features` (le versioni 0.1) non ne gestisce nessuna. Le funzioni nuove non cambiano `protocol`.
@@ -120,6 +126,18 @@ legge il traffico della rete.
 ```
 `mode`: `mirror` (duplica) oppure `extend` (schermo virtuale, dalla fase 2). Dopo `start` arrivano i pacchetti video.
 Un nuovo `start` durante la trasmissione (es. risoluzione cambiata) fa ripartire il decoder.
+
+`codec`: `h264`, oppure dalla 0.8 `hevc` se il ricevitore lo elenca nei suoi `codecs`. Se il PC non ha un encoder HEVC, o
+quello che aveva si rompe durante la trasmissione, passa a H.264 da solo: manda un nuovo `start` con `codec: "h264"` subito
+prima del primo fotogramma H.264 (che è un fotogramma chiave).
+
+`cursor` e `cursorScale` (facoltativi, dalla 0.8, solo verso un ricevitore con la funzione `cursor`): `cursor: true` vuol dire
+che il puntatore non è nell'immagine e arriva nei messaggi `cursor`, da disegnare sopra il video. `cursorScale` dice quanti
+pixel dell'immagine fa un pixel delle forme del puntatore (le forme sono nei pixel dello schermo del PC: duplicando uno
+schermo 2560×1440 in un flusso 1920×1080 vale 0,75; in Estendi 1). Senza `cursor` il puntatore è nell'immagine, come prima.
+```json
+{ "type": "start", "codec": "hevc", "width": 1920, "height": 1200, "fps": 60, "mode": "extend", "cursor": true, "cursorScale": 1 }
+```
 
 `lowLatency` (facoltativo, dalla 0.7; assente = `false`): «Riduci la latenza al minimo». Il trasmettitore usa
 l'encoder nella modalità più veloce e scarta la coda già da 3 fotogrammi (invece di 8). Il ricevitore fa lo stesso con la sua coda, tiene il Wi-Fi sveglio fra
@@ -198,13 +216,19 @@ qualcosa cambia.
   il ricevitore mostra l'interruttore solo se c'è.
 - `scale` e `choices.scales` (dalla 0.3, funzione `scale`): la scala di Windows dello schermo virtuale in
   percentuale. Solo in `extend`; in `mirror` `scales` è vuoto e `scale` manca.
+- `codec` e `choices.codecs` (dalla 0.8): il formato video in uso e quelli fra cui il ricevitore può scegliere (`hevc` solo
+  se il PC ha un encoder HEVC e il ricevitore lo decodifica).
+- `position` e `choices.positions` (dalla 0.8): dove sta lo schermo virtuale rispetto agli schermi del PC: `right`, `left`,
+  `above`, `below`. Solo in `extend`; in `mirror` `positions` è vuoto e `position` manca.
 
 ### `configure` — ricevitore → trasmettitore (funzione `configure`)
 ```json
 { "type": "configure", "mode": "extend", "maxHeight": 720 }
 ```
 Solo i campi da cambiare, fra `mode`, `screen`, `maxHeight`, `fps`, `bitrateKbps`, `scale`, con valori presi da
-`choices`, e dalla 0.7 `lowLatency` (`true`/`false`, solo se `settings` lo contiene). Il trasmettitore applica senza chiudere la connessione: manda un nuovo `start` (il
+`choices`, dalla 0.7 `lowLatency` (`true`/`false`, solo se `settings` lo contiene) e dalla 0.8 `codec` e `position`
+(da `choices.codecs` e `choices.positions`). Il trasmettitore Windows ricorda le scelte per ogni ricevitore (chiave: il suo `id`):
+la volta dopo quel ricevitore riparte con le sue. Il trasmettitore applica senza chiudere la connessione: manda un nuovo `start` (il
 ricevitore fa ripartire il decoder) e un nuovo `settings`. Se non può, rimanda il `settings` di prima
 con un `notice`.
 
@@ -267,6 +291,23 @@ schermo trasmesso. `active: true`: un campo dove si scrive (il ricevitore apre l
 aperta). `active: false`: altro, e arriva solo dopo un `true`; il ricevitore chiude la tastiera se l'aveva aperta da sé.
 Il trasmettitore Windows lo chiede a UI Automation: un campo di testo non di sola lettura, una cella, un documento modificabile.
 
+### `cursor` — trasmettitore → ricevitore (funzione `cursor` del ricevitore, dalla 0.8)
+```json
+{ "type": "cursor", "shape": 3, "x": 0.4182, "y": 0.625, "visible": true }
+```
+Il puntatore del PC, quando lo `start` aveva `cursor: true`. Arriva a ogni movimento o cambio di forma (al più circa
+120 volte al secondo); se la rete rallenta valgono solo le posizioni più recenti, mai una coda.
+- `shape`: l'id di una forma già arrivata (binario tipo 4, vedi sotto). Il trasmettitore manda ogni forma una volta sola
+  per connessione e prima del primo `cursor` che la nomina; il ricevitore le tiene finché la connessione resta aperta.
+  Se una forma manca, il ricevitore aspetta di riceverla.
+- `x`, `y`: dove sta il punto attivo del puntatore (hotspot) sull'immagine, da 0 a 1 come nei `touch`. Fuori da 0–1 quando
+  il puntatore è su un altro schermo del PC: allora non si disegna.
+- `visible`: `false` quando Windows lo nasconde (mentre si scrive in certe app, durante il tocco, nei giochi).
+
+Il ricevitore disegna la forma con il suo hotspot in (`x`, `y`), grande `cursorScale` pixel dell'immagine per pixel della
+forma: così ha esattamente la misura e l'aspetto che ha sullo schermo del PC, anche con puntatori personalizzati, ingranditi
+nelle impostazioni di accessibilità o animati. Il movimento arriva senza aspettare l'encoder.
+
 ### `audioStart` / `audioStop` — trasmettitore → ricevitore (funzione `audio`, dalla 0.4)
 ```json
 { "type": "audioStart", "codec": "opus", "sampleRate": 48000, "channels": 2, "frameMs": 10 }
@@ -309,13 +350,13 @@ Un messaggio WebSocket binario = un fotogramma compresso o un pezzo di audio:
 
 | Byte | Contenuto |
 |---|---|
-| 0 | tipo: `1` = video, `2` = audio del PC, `3` = voce del ricevitore (dalla 0.4) |
-| 1 | flag (video): bit 0 = fotogramma chiave (IDR), bit 1 = contiene SPS/PPS; audio: 0 |
-| 2–9 | istante di presentazione in microsecondi, intero a 64 bit big-endian (dalla 0.7 il trasmettitore Windows ci mette l'istante della cattura, sullo stesso orologio di `pong.now`) |
-| 10… | video: il fotogramma H.264 in formato Annex B (NAL separati da `00 00 00 01`); audio: un pacchetto Opus o un blocco PCM |
+| 0 | tipo: `1` = video, `2` = audio del PC, `3` = voce del ricevitore (dalla 0.4), `4` = forma del puntatore (dalla 0.8) |
+| 1 | flag (video): bit 0 = fotogramma chiave (IDR), bit 1 = contiene i parameter set; altri tipi: 0 |
+| 2–9 | istante di presentazione in microsecondi, intero a 64 bit big-endian (dalla 0.7 il trasmettitore Windows ci mette l'istante della cattura, sullo stesso orologio di `pong.now`); tipo 4: l'id della forma |
+| 10… | video: il fotogramma nel `codec` dell'ultimo `start` (H.264 o HEVC) in formato Annex B (NAL separati da `00 00 00 01`); audio: un pacchetto Opus o un blocco PCM; tipo 4: vedi sotto |
 
-- Ogni fotogramma chiave è preceduto da SPS e PPS nello stesso pacchetto: un ricevitore può
-  agganciarsi a qualsiasi IDR.
+- Ogni fotogramma chiave è preceduto dai parameter set nello stesso pacchetto (H.264: SPS e PPS; HEVC: VPS, SPS e PPS):
+  un ricevitore può agganciarsi a qualsiasi fotogramma chiave. In HEVC sono fotogrammi chiave i NAL di tipo 16–21 (IDR, CRA, BLA).
 - Niente B-frame: i fotogrammi arrivano già nell'ordine in cui vanno mostrati.
 - Se la rete rallenta, il trasmettitore scarta fotogrammi fino al prossimo IDR invece di accumulare ritardo.
 - Dalla 0.5 il trasmettitore Windows abbassa anche il bitrate (di un terzo, al più ogni 2 s, mai sotto un quinto della
@@ -324,3 +365,20 @@ Un messaggio WebSocket binario = un fotogramma compresso o un pezzo di audio:
   continua a dire il bitrate scelto.
 - L'audio passa prima del video. Un ricevitore che non conosce un tipo ignora il pacchetto.
 - Il ricevitore suona l'audio appena arriva, con una piccola riserva: se ne accumula troppo (oltre ~150 ms) scarta il vecchio, come il video.
+
+### Forma del puntatore (tipo 4, dalla 0.8)
+
+Dopo i 10 byte dell'intestazione (con l'id della forma al posto dell'istante):
+
+| Byte | Contenuto |
+|---|---|
+| 10–11 | larghezza in pixel (uint16 big-endian) |
+| 12–13 | altezza di un fotogramma |
+| 14–15, 16–17 | hotspot: x, y |
+| 18–19 | fotogrammi (1, o più per i puntatori animati come la clessidra) |
+| 20–21 | millisecondi fra un fotogramma e l'altro (0 se uno solo) |
+| 22… | i pixel compressi con zlib (RFC 1950): R, G, B, A per pixel, alfa non premoltiplicato, i fotogrammi uno sotto l'altro |
+
+Un pixel bianco con alfa 0 (`FF FF FF 00`) inverte quello che c'è sotto, come fa il cursore di testo di Windows;
+un pixel trasparente normale è `00 00 00 00`. Le forme sono nei pixel dello schermo del PC, della misura con cui Windows
+le disegna su quello schermo (scala dello schermo e dimensione del puntatore comprese).

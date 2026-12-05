@@ -4,6 +4,11 @@ import android.view.MotionEvent
 import com.altrove.app.protocol.AudioStart
 import com.altrove.app.protocol.AudioStop
 import com.altrove.app.protocol.Configure
+import com.altrove.app.protocol.Cursor
+import com.altrove.app.protocol.CursorShape
+import com.altrove.app.protocol.Hevc
+import com.altrove.app.protocol.MonitorPositions
+import com.altrove.app.protocol.VideoCodecs
 import com.altrove.app.protocol.DisplayInfo
 import com.altrove.app.protocol.Features
 import com.altrove.app.protocol.H264
@@ -221,5 +226,45 @@ class ProtocolTest {
         assertEquals("""{"type":"textInput","active":false}""", Messages.encode(com.altrove.app.protocol.TextInput(false)))
         val hello = Messages.encode(Hello(1, "receiver", "tab", "Tab A", features = listOf(Features.TEXT_INPUT)))
         assertTrue(hello, hello.contains(""""features":["textInput"]"""))
+    }
+
+    @Test
+    fun codec_cursor_and_position_match_the_windows_side() {
+        // The same messages as ProtocolTests.Codec_cursor_and_position_fields_round_trip_and_stay_out_when_unset on the PC.
+        assertEquals(
+            Start(VideoCodecs.HEVC, 1920, 1200, 60, "extend", cursor = true, cursorScale = 1.0),
+            Messages.parse("""{"type":"start","codec":"hevc","width":1920,"height":1200,"fps":60,"mode":"extend","cursor":true,"cursorScale":1}"""),
+        )
+        assertEquals("""{"type":"configure","codec":"hevc","position":"left"}""", Messages.encode(Configure(codec = VideoCodecs.HEVC, position = MonitorPositions.LEFT)))
+        assertEquals(Cursor(3, 0.25, 0.5, true), Messages.parse("""{"type":"cursor","shape":3,"x":0.25,"y":0.5,"visible":true}"""))
+        val settings = Messages.parse(
+            """{"type":"settings","mode":"extend","maxHeight":1200,"fps":60,"bitrateKbps":12000,"codec":"hevc","position":"above",""" +
+                """"choices":{"modes":["extend"],"screens":[],"maxHeights":[0],"fps":[60],"bitratesKbps":[12000],"codecs":["h264","hevc"],"positions":["right","left","above","below"]}}""",
+        ) as StreamSettings
+        assertEquals(VideoCodecs.HEVC, settings.codec)
+        assertEquals(MonitorPositions.ABOVE, settings.position)
+        assertEquals(listOf("right", "left", "above", "below"), settings.choices.positions)
+        assertEquals(listOf("h264", "hevc"), settings.choices.codecs)
+    }
+
+    @Test
+    fun cursor_shape_written_by_the_windows_sender() {
+        // CursorShape(5, 2, 1, hotspot 1,0, one frame): a red-ish opaque pixel and an inverting one, as .NET's ZLibStream wrote it.
+        val hex = "040000000000000000050002000100010000000100007801E31291FB0F040C000F8A0439"
+        val bytes = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        val shape = CursorShape.parse(bytes)!!
+        assertEquals(listOf(5, 2, 1, 1, 0, 1), listOf(shape.id, shape.width, shape.height, shape.hotX, shape.hotY, shape.frames))
+        assertArrayEquals(byteArrayOf(10, 20, 30, -1, -1, -1, -1, 0), shape.rgba)
+        assertArrayEquals(intArrayOf(0xFF0A141E.toInt(), 0), shape.argb(0))
+        assertArrayEquals(intArrayOf(0, -1), shape.invertMask(0))
+        assertNull(CursorShape.parse(bytes.copyOf(14)))
+        assertNull(CursorShape.parse(byteArrayOf(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
+    }
+
+    @Test
+    fun hevc_parameter_sets_go_together_into_csd0() {
+        val keyframe = byteArrayOf(0, 0, 0, 1, 0x40, 1, 7, 0, 0, 0, 1, 0x42, 1, 8, 0, 0, 0, 1, 0x44, 1, 9, 0, 0, 0, 1, 0x26, 1, 3)
+        assertArrayEquals(keyframe.copyOf(21), Hevc.parameterSets(keyframe, 0, keyframe.size))
+        assertNull(Hevc.parameterSets(keyframe, 7, keyframe.size - 7)) // without the VPS
     }
 }

@@ -281,6 +281,72 @@ public class SenderSessionTests
         Assert.StartsWith("latenza 30 ms (PC ", last.DescribeLatency());
     }
 
+    [Fact]
+    public async Task A_frame_in_another_codec_gets_a_new_start_before_it()
+    {
+        await using var receiver = await FakeReceiver.StartAsync();
+        await using var session = await SenderSession.ConnectAsync(receiver.Uri, Sender, CancellationToken.None);
+        var source = new FakeSource();
+        await session.StartAsync(source, new EncoderSettings(1920, 1080, 60, 8000, Codec: VideoCodecs.Hevc), StreamModes.Mirror, CancellationToken.None);
+        Assert.IsType<HelloMessage>(await receiver.NextControlAsync());
+        Assert.Equal(VideoCodecs.Hevc, Assert.IsType<StartMessage>(await receiver.NextControlAsync(skipPings: true)).Codec);
+
+        // HEVC frames as announced: no new start.
+        source.Emit(HevcIdr(1));
+        Assert.True(VideoPacket.TryDecode(await receiver.NextVideoAsync(), out var flags, out _, out _));
+        Assert.Equal(VideoPacketFlags.Keyframe | VideoPacketFlags.ParameterSets, flags);
+
+        // The encoder fell back to H.264: a start saying so comes before its first frame.
+        source.Emit(Idr(2));
+        var (_, data) = await receiver.NextNonPingAsync();
+        var start = Assert.IsType<StartMessage>(ControlMessage.Parse(Encoding.UTF8.GetString(data)));
+        Assert.Equal((VideoCodecs.H264, 1920, 1080), (start.Codec, start.Width, start.Height));
+        Assert.True(VideoPacket.TryDecode(await receiver.NextVideoAsync(), out _, out var pts, out _));
+        Assert.Equal(2, pts);
+        Assert.Equal(VideoCodecs.H264, session.Codec);
+    }
+
+    [Fact]
+    public async Task The_cursor_shape_goes_once_and_before_the_position_naming_it()
+    {
+        await using var receiver = await FakeReceiver.StartAsync(features: [Features.Cursor]);
+        await using var session = await SenderSession.ConnectAsync(receiver.Uri, Sender, CancellationToken.None);
+        await session.StartAsync(new FakeSource(), new EncoderSettings(1920, 1080, 60, 8000), StreamModes.Mirror, CancellationToken.None, cursorScale: 0.75);
+        Assert.IsType<HelloMessage>(await receiver.NextControlAsync());
+        var start = Assert.IsType<StartMessage>(await receiver.NextControlAsync(skipPings: true));
+        Assert.Equal((true, 0.75), (start.Cursor, start.CursorScale));
+
+        var shape = new CursorShape(7, 2, 1, 0, 0, 1, 0, [1, 2, 3, 255, 255, 255, 255, 0]);
+        session.SendCursor(new CursorMessage(7, 0.5, 0.25, true), shape);
+        var (type, data) = await receiver.NextNonPingAsync();
+        Assert.Equal(WebSocketMessageType.Binary, type);
+        var received = CursorShape.Decode(data)!;
+        Assert.Equal((7, 2, 1), (received.Id, received.Width, received.Height));
+        Assert.Equal(shape.Rgba, received.Rgba);
+        (type, data) = await receiver.NextNonPingAsync();
+        Assert.Equal(new CursorMessage(7, 0.5, 0.25, true), ControlMessage.Parse(Encoding.UTF8.GetString(data)));
+
+        // Known now: the next positions with the same shape go alone.
+        Assert.True(session.HasCursorShape(7));
+        session.SendCursor(new CursorMessage(7, 0.6, 0.25, true), shape);
+        (type, data) = await receiver.NextNonPingAsync();
+        Assert.Equal(WebSocketMessageType.Text, type);
+        Assert.Equal(0.6, Assert.IsType<CursorMessage>(ControlMessage.Parse(Encoding.UTF8.GetString(data))).X);
+    }
+
+    [Fact]
+    public async Task No_cursor_for_a_receiver_that_does_not_draw_it()
+    {
+        await using var receiver = await FakeReceiver.StartAsync();
+        await using var session = await SenderSession.ConnectAsync(receiver.Uri, Sender, CancellationToken.None);
+        await session.StartAsync(new FakeSource(), new EncoderSettings(1920, 1080, 60, 8000), StreamModes.Mirror, CancellationToken.None, cursorScale: 1);
+        Assert.IsType<HelloMessage>(await receiver.NextControlAsync());
+        var start = Assert.IsType<StartMessage>(await receiver.NextControlAsync(skipPings: true));
+        Assert.Null(start.Cursor);
+        session.SendCursor(new CursorMessage(1, 0.5, 0.5, true), new CursorShape(1, 1, 1, 0, 0, 1, 0, [0, 0, 0, 255]));
+        Assert.False(session.HasCursorShape(1));
+    }
+
     private sealed class FakePairing : IPairingHandler
     {
         public Dictionary<string, string> Tokens { get; } = [];
@@ -298,6 +364,10 @@ public class SenderSessionTests
     }
 
     private static EncodedFrame Idr(long pts) => new(new byte[] { 0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 3 }, pts, true);
+
+    // VPS, SPS, PPS and an IDR_W_RADL slice, with HEVC's two-byte NAL headers.
+    private static EncodedFrame HevcIdr(long pts) => new(new byte[] { 0, 0, 0, 1, 0x40, 1, 7, 0, 0, 0, 1, 0x42, 1, 8, 0, 0, 0, 1, 0x44, 1, 9, 0, 0, 0, 1, 0x26, 1, 3 },
+        pts, true, VideoCodecs.Hevc);
 
     private static EncodedFrame Delta(long pts) => new(new byte[] { 0, 0, 0, 1, 0x41, 9 }, pts, false);
 
@@ -431,6 +501,11 @@ public class SenderSessionTests
                 return message;
             }
         }
+
+        /// <summary>The next message of any kind (shapes and positions in their order), leaving out pings and pongs.</summary>
+        public async Task<(WebSocketMessageType Type, byte[] Data)> NextNonPingAsync() =>
+            await NextAsync(m => m.Type != WebSocketMessageType.Text
+                || ControlMessage.Parse(Encoding.UTF8.GetString(m.Data)) is not (PingMessage or PongMessage));
 
         public async Task<byte[]> NextVideoAsync() => (await NextAsync(m => m.Type == WebSocketMessageType.Binary)).Data;
 

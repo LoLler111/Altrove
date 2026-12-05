@@ -41,7 +41,11 @@ data class Hello(
     fun supports(feature: String) = features?.contains(feature) == true
 }
 
-/** A stream follows. [lowLatency] true: keep the Wi-Fi awake and the queue short (absent = false). */
+/**
+ * A stream follows. [lowLatency] true: keep the Wi-Fi awake and the queue short (absent = false).
+ * [cursor] true (from 0.8): the PC's pointer is not in the picture, this device draws it from [Cursor] messages, at
+ * [cursorScale] pixels of the picture per pixel of its shapes.
+ */
 @Serializable
 @SerialName("start")
 data class Start(
@@ -51,6 +55,8 @@ data class Start(
     val fps: Int,
     val mode: String,
     val lowLatency: Boolean? = null,
+    val cursor: Boolean? = null,
+    val cursorScale: Double? = null,
 ) : ControlMessage()
 
 @Serializable
@@ -114,7 +120,33 @@ object Features {
 
     /** This receiver accepts [TextInput]: it opens its keyboard when a touch on the PC lands in a text field. */
     const val TEXT_INPUT = "textInput"
+
+    /** This receiver draws the PC's pointer from [Cursor] messages and [CursorShape]s (from 0.8). */
+    const val CURSOR = "cursor"
 }
+
+object VideoCodecs {
+    const val H264 = "h264"
+
+    /** H.265, from 0.8: offered when this device has a hardware decoder for it. */
+    const val HEVC = "hevc"
+}
+
+/** Where the PC puts the virtual monitor of Estendi, next to its own screens (from 0.8). */
+object MonitorPositions {
+    const val RIGHT = "right"
+    const val LEFT = "left"
+    const val ABOVE = "above"
+    const val BELOW = "below"
+}
+
+/**
+ * The PC's pointer moved, changed or hid: [shape] names a [CursorShape] sent before, [x]/[y] are where its hotspot is
+ * on the picture (0 to 1, outside when it is on another screen of the PC), [visible] false when Windows hides it.
+ */
+@Serializable
+@SerialName("cursor")
+data class Cursor(val shape: Int, val x: Double, val y: Double, val visible: Boolean) : ControlMessage()
 
 object ByeReasons {
     const val USER = "user"
@@ -207,6 +239,10 @@ data class SettingsChoices(
     val bitratesKbps: List<Int>,
     val resolutions: List<ResolutionChoice>? = null,
     val scales: List<Int>? = null,
+    /** From 0.8: the codecs the PC can send this device; null from older PCs. */
+    val codecs: List<String>? = null,
+    /** From 0.8, only in extend: where the virtual monitor can go ([MonitorPositions]). */
+    val positions: List<String>? = null,
 )
 
 /** A resolution the sender offers: [maxHeight] is what to ask for, [width]×[height] what arrives. */
@@ -230,6 +266,10 @@ data class StreamSettings(
     val mic: Boolean? = null,
     /** "Riduci la latenza al minimo"; null from senders before 0.7, which do not have it. */
     val lowLatency: Boolean? = null,
+    /** From 0.8: the codec in use. */
+    val codec: String? = null,
+    /** From 0.8, in extend: where the virtual monitor is. */
+    val position: String? = null,
 ) : ControlMessage()
 
 /** A request to change some settings; null fields stay as they are. */
@@ -245,6 +285,8 @@ data class Configure(
     val audio: Boolean? = null,
     val mic: Boolean? = null,
     val lowLatency: Boolean? = null,
+    val codec: String? = null,
+    val position: String? = null,
 ) : ControlMessage()
 
 /** One finger, at a position on the streamed image from 0 to 1. */
@@ -298,7 +340,7 @@ object MouseButtons {
 data class Mouse(val action: String, val dx: Double? = null, val dy: Double? = null, val button: String? = null) : ControlMessage()
 
 object Messages {
-    private val known = setOf("hello", "start", "stop", "keyframe", "ping", "pong", "stats", "bye", "settings", "configure", "touch", "mouse", "audioStart", "audioStop", "micStart", "micStop", "pair", "pinRequired", "paired", "key", "textInput")
+    private val known = setOf("hello", "start", "stop", "keyframe", "ping", "pong", "stats", "bye", "settings", "configure", "touch", "mouse", "audioStart", "audioStop", "micStart", "micStop", "pair", "pinRequired", "paired", "key", "textInput", "cursor")
 
     val json = Json {
         classDiscriminator = "type"
@@ -328,6 +370,7 @@ class VideoPacket(val flags: Int, val presentationMicros: Long, val data: ByteAr
         const val KIND_VIDEO = 1
         const val KIND_AUDIO = 2
         const val KIND_MIC = 3
+        const val KIND_CURSOR = 4
         const val HEADER_SIZE = 10
         const val FLAG_KEYFRAME = 1
         const val FLAG_PARAMETER_SETS = 2
@@ -340,6 +383,110 @@ class VideoPacket(val flags: Int, val presentationMicros: Long, val data: ByteAr
             val pts = ByteBuffer.wrap(bytes, 2, 8).order(ByteOrder.BIG_ENDIAN).long
             return VideoPacket(bytes[1].toInt() and 0xFF, pts, bytes, HEADER_SIZE, bytes.size - HEADER_SIZE)
         }
+    }
+}
+
+/**
+ * One shape of the PC's pointer (binary kind 4): [frames] pictures of [width]×[height] one under the other in [rgba]
+ * (R, G, B, A, straight alpha), [frameMs] apart. White with alpha 0 inverts what is under it.
+ */
+class CursorShape(
+    val id: Int,
+    val width: Int,
+    val height: Int,
+    val hotX: Int,
+    val hotY: Int,
+    val frames: Int,
+    val frameMs: Int,
+    val rgba: ByteArray,
+) {
+    /** ARGB ints of one frame, for a Bitmap; inverting pixels are left transparent here and drawn by [invertMask]. */
+    fun argb(frame: Int): IntArray {
+        val size = width * height
+        val out = IntArray(size)
+        val base = frame.coerceIn(0, frames - 1) * size * 4
+        for (i in 0 until size) {
+            val o = base + i * 4
+            val r = rgba[o].toInt() and 0xFF
+            val g = rgba[o + 1].toInt() and 0xFF
+            val b = rgba[o + 2].toInt() and 0xFF
+            val a = rgba[o + 3].toInt() and 0xFF
+            out[i] = if (a == 0) 0 else (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        return out
+    }
+
+    /** Opaque white where the pixel inverts the screen, transparent elsewhere: drawn with a difference blend. */
+    fun invertMask(frame: Int): IntArray? {
+        val size = width * height
+        val base = frame.coerceIn(0, frames - 1) * size * 4
+        var any = false
+        val out = IntArray(size) { i ->
+            val o = base + i * 4
+            if (isInvert(o)) {
+                any = true
+                -1 // 0xFFFFFFFF
+            } else 0
+        }
+        return if (any) out else null
+    }
+
+    private fun isInvert(o: Int) =
+        rgba[o + 3].toInt() == 0 && rgba[o].toInt() and 0xFF == 255 && rgba[o + 1].toInt() and 0xFF == 255 && rgba[o + 2].toInt() and 0xFF == 255
+
+    companion object {
+        private const val INFO_SIZE = 12
+
+        /** The shape in a binary message of kind 4; null for anything else or a damaged one. */
+        fun parse(bytes: ByteArray): CursorShape? {
+            if (bytes.size < VideoPacket.HEADER_SIZE + INFO_SIZE || bytes[0].toInt() != VideoPacket.KIND_CURSOR) return null
+            val header = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+            val id = header.getLong(2).toInt()
+            fun u16(at: Int) = header.getShort(VideoPacket.HEADER_SIZE + at).toInt() and 0xFFFF
+            val width = u16(0)
+            val height = u16(2)
+            val frames = u16(8).coerceAtLeast(1)
+            val rgba = ByteArray(width * height * frames * 4)
+            val inflater = java.util.zip.Inflater()
+            return try {
+                inflater.setInput(bytes, VideoPacket.HEADER_SIZE + INFO_SIZE, bytes.size - VideoPacket.HEADER_SIZE - INFO_SIZE)
+                var done = 0
+                while (done < rgba.size) {
+                    val n = inflater.inflate(rgba, done, rgba.size - done)
+                    if (n == 0 && (inflater.finished() || inflater.needsInput() || inflater.needsDictionary())) break
+                    done += n
+                }
+                if (done < rgba.size) null else CursorShape(id, width, height, u16(4), u16(6), frames, u16(10), rgba)
+            } catch (e: java.util.zip.DataFormatException) {
+                null
+            } finally {
+                inflater.end()
+            }
+        }
+    }
+}
+
+/** HEVC (H.265): two-byte NAL headers, VPS/SPS/PPS that go together into csd-0. Start codes as in [H264]. */
+object Hevc {
+    const val NAL_VPS = 32
+    const val NAL_SPS = 33
+    const val NAL_PPS = 34
+
+    fun nalType(data: ByteArray, nalOffset: Int) = (data[nalOffset].toInt() shr 1) and 0x3F
+
+    /** VPS, SPS and PPS with 4-byte start codes, one after the other (MediaFormat's csd-0); null if one is missing. */
+    fun parameterSets(data: ByteArray, offset: Int, length: Int): ByteArray? {
+        val sets = HashMap<Int, ByteArray>()
+        for (nal in H264.nalUnits(data, offset, length)) {
+            val type = nalType(data, nal[0])
+            if (type == NAL_VPS || type == NAL_SPS || type == NAL_PPS) {
+                sets[type] = byteArrayOf(0, 0, 0, 1) + data.copyOfRange(nal[0], nal[0] + nal[1])
+            }
+        }
+        val vps = sets[NAL_VPS] ?: return null
+        val sps = sets[NAL_SPS] ?: return null
+        val pps = sets[NAL_PPS] ?: return null
+        return vps + sps + pps
     }
 }
 

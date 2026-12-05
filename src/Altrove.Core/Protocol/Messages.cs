@@ -37,6 +37,7 @@ public sealed record DisplayInfo(int Width, int Height, double RefreshRate);
 [JsonDerivedType(typeof(PairedMessage), "paired")]
 [JsonDerivedType(typeof(KeyMessage), "key")]
 [JsonDerivedType(typeof(TextInputMessage), "textInput")]
+[JsonDerivedType(typeof(CursorMessage), "cursor")]
 public abstract record ControlMessage
 {
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
@@ -63,7 +64,7 @@ public abstract record ControlMessage
     }
 
     private static readonly HashSet<string> KnownTypes =
-        ["hello", "start", "stop", "keyframe", "ping", "pong", "stats", "bye", "settings", "configure", "touch", "mouse", "audioStart", "audioStop", "micStart", "micStop", "pair", "pinRequired", "paired", "key", "textInput"];
+        ["hello", "start", "stop", "keyframe", "ping", "pong", "stats", "bye", "settings", "configure", "touch", "mouse", "audioStart", "audioStop", "micStart", "micStop", "pair", "pinRequired", "paired", "key", "textInput", "cursor"];
 }
 
 public static class Roles
@@ -76,6 +77,26 @@ public static class StreamModes
 {
     public const string Mirror = "mirror";
     public const string Extend = "extend";
+}
+
+/// <summary>Video codecs of <see cref="StartMessage"/> and of the receiver's hello (<c>codecs</c>).</summary>
+public static class VideoCodecs
+{
+    public const string H264 = "h264";
+
+    /// <summary>H.265 (from 0.8): the same picture in fewer bits, where the PC encodes it and the receiver decodes it.</summary>
+    public const string Hevc = "hevc";
+}
+
+/// <summary>Where Estendi's virtual monitor goes, next to the PC's screens (from 0.8).</summary>
+public static class MonitorPositions
+{
+    public const string Right = "right";
+    public const string Left = "left";
+    public const string Above = "above";
+    public const string Below = "below";
+
+    public static IReadOnlyList<string> All { get; } = [Right, Left, Above, Below];
 }
 
 /// <summary>Optional abilities a peer lists in its hello (docs/PROTOCOLLO.md, "features").</summary>
@@ -107,6 +128,12 @@ public static class Features
 
     /// <summary>The receiver accepts textInput: it opens its keyboard when a touch on the PC lands in a text field.</summary>
     public const string TextInput = "textInput";
+
+    /// <summary>
+    /// The receiver draws the PC's pointer itself, from cursor messages and cursor shapes (binary kind 4): the picture
+    /// then comes without it, and the pointer moves on the receiver without waiting for the encoder (from 0.8).
+    /// </summary>
+    public const string Cursor = "cursor";
 }
 
 public static class TouchStates
@@ -167,7 +194,13 @@ public sealed record HelloMessage(
 }
 
 /// <summary>A stream follows. <c>LowLatency</c> true: the receiver keeps its Wi-Fi awake and its queue short (absent = false).</summary>
-public sealed record StartMessage(string Codec, int Width, int Height, int Fps, string Mode, bool? LowLatency = null) : ControlMessage;
+/// <param name="Cursor">
+/// From 0.8 (feature <see cref="Features.Cursor"/>): true when the pointer is not in the picture and comes in cursor
+/// messages, for the receiver to draw.
+/// </param>
+/// <param name="CursorScale">With <c>Cursor</c>: pixels of the picture per pixel of the cursor shapes (the PC's screen pixels).</param>
+public sealed record StartMessage(string Codec, int Width, int Height, int Fps, string Mode, bool? LowLatency = null,
+    bool? Cursor = null, double? CursorScale = null) : ControlMessage;
 
 public sealed record StopMessage : ControlMessage;
 
@@ -197,7 +230,9 @@ public sealed record SettingsChoices(
     IReadOnlyList<int> Fps,
     IReadOnlyList<int> BitratesKbps,
     IReadOnlyList<ResolutionChoice>? Resolutions = null,
-    IReadOnlyList<int>? Scales = null);
+    IReadOnlyList<int>? Scales = null,
+    IReadOnlyList<string>? Codecs = null,
+    IReadOnlyList<string>? Positions = null);
 
 /// <summary>One resolution the receiver may pick: what <c>MaxHeight</c> gives in the current mode, <c>Width</c>×<c>Height</c>.</summary>
 public sealed record ResolutionChoice(int MaxHeight, int Width, int Height, bool Recommended);
@@ -215,7 +250,9 @@ public sealed record SettingsMessage(
     bool? Audio = null,
     bool? Touch = null,
     bool? Mic = null,
-    bool? LowLatency = null) : ControlMessage;
+    bool? LowLatency = null,
+    string? Codec = null,
+    string? Position = null) : ControlMessage;
 
 /// <summary>A receiver's request to change some settings; null fields stay as they are.</summary>
 public sealed record ConfigureMessage(
@@ -227,7 +264,9 @@ public sealed record ConfigureMessage(
     int? Scale = null,
     bool? Audio = null,
     bool? Mic = null,
-    bool? LowLatency = null) : ControlMessage;
+    bool? LowLatency = null,
+    string? Codec = null,
+    string? Position = null) : ControlMessage;
 
 /// <summary>One finger on the receiver's screen, at a position on the streamed image from 0 to 1.</summary>
 public sealed record TouchPointer(int Id, double X, double Y, string State);
@@ -305,3 +344,10 @@ public sealed record KeyMessage(string? Text = null, string? Key = null, IReadOn
 /// <c>Active</c> when it put the focus in a text field (the receiver opens its keyboard), false when it did not.
 /// </summary>
 public sealed record TextInputMessage(bool Active) : ControlMessage;
+
+/// <summary>
+/// Sender → receiver (feature <see cref="Features.Cursor"/>), whenever the PC's pointer moves, changes shape or hides:
+/// <c>Shape</c> is the id of a cursor shape sent before (binary kind 4), <c>X</c>, <c>Y</c> where its hotspot is on the
+/// picture (0 to 1; outside when the pointer is on another screen), <c>Visible</c> false when Windows hides it.
+/// </summary>
+public sealed record CursorMessage(int Shape, double X, double Y, bool Visible) : ControlMessage;
