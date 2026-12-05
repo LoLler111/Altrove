@@ -91,7 +91,7 @@
                         Visibility="{Binding CanRemoveSelected, Converter={StaticResource Visible}}" />
                 <Grid>
                     <ListBox Style="{StaticResource ReceiverList}" ItemsSource="{Binding Receivers}"
-                             SelectedItem="{Binding SelectedReceiver}" IsHitTestVisible="{Binding IsIdle}" Focusable="{Binding IsIdle}">
+                             SelectedItem="{Binding SelectedReceiver}">
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type local:ReceiverItem}">
                                 <DockPanel>
@@ -110,6 +110,9 @@
                                     <StackPanel>
                                         <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="{Binding Detail}" FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextTrimming="CharacterEllipsis" />
+                                        <!-- Several receivers can stream at once: each says what it is doing. -->
+                                        <TextBlock Text="{Binding Activity}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource OnlineBrush}"
+                                                   Visibility="{Binding IsActive, Converter={StaticResource Visible}}" />
                                     </StackPanel>
                                 </DockPanel>
                             </DataTemplate>
@@ -137,7 +140,9 @@
             <StackPanel>
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
-                        <TextBlock Style="{StaticResource SectionTitle}" Text="MODALITÀ" />
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="{Binding ChoicesTitle}" />
+                        <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,-4,0,8"
+                                   Text="Ogni ricevitore ha le sue scelte e Altrove se le ricorda. Puoi trasmettere a più ricevitori insieme: selezionane un altro e premi Trasmetti." />
                         <ItemsControl ItemsSource="{Binding ModeChoices}" Tag="mode"
                                       ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
                         <StackPanel>
@@ -154,12 +159,20 @@
                             <ItemsControl ItemsSource="{Binding MonitorChoices}" Tag="monitor"
                                           ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
                         </StackPanel>
-                        <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                   Visibility="{Binding IsExtend, Converter={StaticResource Visible}}"
-                                   Text="Il ricevitore diventa un nuovo monitor, a destra degli altri e della stessa misura del suo schermo: trascinaci le finestre. Sparisce quando fermi la trasmissione." />
+                        <StackPanel Visibility="{Binding IsExtend, Converter={StaticResource Visible}}">
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="POSIZIONE DEL NUOVO SCHERMO" Margin="0,8,0,8" />
+                            <ItemsControl ItemsSource="{Binding PositionChoices}" Tag="position"
+                                          ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
+                            <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Text="Il ricevitore diventa un nuovo monitor accanto allo schermo principale, della stessa misura del suo schermo: trascinaci le finestre. Sparisce quando fermi la trasmissione." />
+                        </StackPanel>
                         <CheckBox IsChecked="{Binding AllowTouch}" Margin="0,12,0,0"
                                   ToolTip="Dal pannello del ricevitore si sceglie tra tocco (si clicca dove si tocca) e trackpad (il dito muove il puntatore); la tastiera del ricevitore scrive nella finestra attiva del PC.">
                             <TextBlock Text="Usa il PC dal ricevitore (tocco, trackpad e tastiera)" />
+                        </CheckBox>
+                        <CheckBox IsChecked="{Binding ReceiverDrawsCursor}" Margin="0,8,0,0"
+                                  ToolTip="Il ricevitore disegna il puntatore del PC, identico a quello di Windows (anche personalizzato, ingrandito o animato): si muove subito, senza aspettare il video. Il cursore di testo resta nell'immagine.">
+                            <TextBlock Text="Il ricevitore disegna il puntatore (più reattivo)" />
                         </CheckBox>
                         <CheckBox IsChecked="{Binding SendAudio}" Margin="0,8,0,0"
                                   ToolTip="Quello che il PC sta suonando arriva anche al ricevitore. Si accende e si spegne anche dal pannello del ricevitore.">
@@ -181,6 +194,16 @@
                         <TextBlock Style="{StaticResource SectionTitle}" Text="FLUIDITÀ" Margin="0,8,0,8" />
                         <ItemsControl ItemsSource="{Binding FpsChoices}" Tag="fps"
                                       ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="FORMATO VIDEO" Margin="0,8,0,8" />
+                        <ItemsControl ItemsSource="{Binding CodecChoices}" Tag="codec" ItemsPanel="{StaticResource WrapPanel}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <RadioButton Style="{StaticResource Chip}" Content="{Binding Label}" IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                 IsEnabled="{Binding IsAvailable}" ToolTip="{Binding Hint}" ToolTipService.ShowOnDisabled="True"
+                                                 GroupName="codec" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                         <TextBlock Style="{StaticResource SectionTitle}" Text="QUALITÀ (BITRATE)" Margin="0,8,0,8" />
                         <ItemsControl ItemsSource="{Binding BitrateChoices}" Tag="bitrate"
                                       ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
@@ -195,7 +218,7 @@
                         <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,6,0,10"
                                    Text="Automatica adatta il flusso allo schermo del ricevitore. Se l'immagine scatta su Wi-Fi, prova 30 fps o un bitrate più basso." />
                         <CheckBox IsChecked="{Binding SoftwareEncoder}"
-                                  ToolTip="Più lento: serve solo se la scheda video non ha un encoder H.264 o dà problemi.">
+                                  ToolTip="Più lento: serve solo se la scheda video non ha un encoder H.264 o dà problemi. Vale per tutti i ricevitori.">
                             <TextBlock Text="Usa l'encoder software" />
                         </CheckBox>
                     </StackPanel>
@@ -207,6 +230,7 @@
         <Grid Grid.Row="2" Grid.ColumnSpan="3" Margin="0,16,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
@@ -225,9 +249,12 @@
                 </TextBlock>
                 <TextBlock Text="{Binding Stats}" Foreground="{StaticResource TextDimBrush}" FontSize="12" Margin="0,2,0,0" />
             </StackPanel>
-            <Button Grid.Column="1" Margin="0,0,10,0" Padding="14,6" Content="Proietta su TV" Command="{Binding CastToTvCommand}"
+            <Button Grid.Column="1" Margin="0,0,10,0" Padding="14,6" Content="Ferma tutti" Command="{Binding StopAllCommand}"
+                    Visibility="{Binding CanStopAll, Converter={StaticResource Visible}}"
+                    ToolTip="Ferma la trasmissione a tutti i ricevitori." />
+            <Button Grid.Column="2" Margin="0,0,10,0" Padding="14,6" Content="Proietta su TV" Command="{Binding CastToTvCommand}"
                     ToolTip="Apre «Trasmetti» di Windows (Win+K): sulla TV o sulla Fire TV attiva prima la duplicazione dello schermo (Miracast). Poi Win+P sceglie se duplicare o estendere." />
-            <Button Grid.Column="2" MinWidth="150" Content="{Binding StartStopLabel}" Command="{Binding StartStopCommand}">
+            <Button Grid.Column="3" MinWidth="150" Content="{Binding StartStopLabel}" Command="{Binding StartStopCommand}">
                 <Button.Style>
                     <Style TargetType="Button" BasedOn="{StaticResource AccentButton}">
                         <Style.Triggers>

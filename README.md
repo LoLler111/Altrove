@@ -3,7 +3,7 @@
 *Il tuo schermo, altrove.*
 
 Altrove proietta lo schermo del PC Windows su tablet, telefoni, TV e chiavette TV della rete di casa.
-Il PC cattura lo schermo, lo comprime in H.264 con l'encoder della scheda video e lo manda sulla rete
+Il PC cattura lo schermo, lo comprime in H.264 (o HEVC) con l'encoder della scheda video e lo manda sulla rete
 locale a un'app ricevitore. Non serve Miracast e funziona anche con un PC collegato via cavo.
 
 ## Stato
@@ -17,6 +17,7 @@ locale a un'app ricevitore. Non serve Miracast e funziona anche con un PC colleg
 | Dal tablet: tocco, trackpad, pannello con risoluzioni e scala (fase 5) | tocco provato sul tablet; trackpad e menu delle risoluzioni nell'emulatore; scala da provare sul fisso |
 | Audio del PC sul ricevitore (fase 5) | provato nella VM e nell'emulatore; manca la prova con il tablet |
 | Microfono del tablet come «Microfono Altrove» in Windows (fase 5) | provato nella VM e nell'emulatore; manca l'ascolto da un'app sul fisso |
+| HEVC, puntatore disegnato dal ricevitore, profili per ricevitore, posizione dello schermo virtuale, più ricevitori insieme (0.8) | compilato e provato con i test; da provare sul fisso con il tablet |
 | Fotocamera del telefono come webcam (fase 5) | da fare |
 | Ricevitore web per Chromecast e TV LG webOS (fase 3) | da fare |
 | App Android come trasmettitore (fase 4) | da fare |
@@ -26,7 +27,7 @@ locale a un'app ricevitore. Non serve Miracast e funziona anche con un PC colleg
 | Cartella | Cosa contiene |
 |---|---|
 | `src/Altrove.Core` | Protocollo, ricerca mDNS dei ricevitori, sessione di trasmissione. Nessuna dipendenza da Windows. |
-| `src/Altrove.Capture` | Cattura (Windows.Graphics.Capture), conversione NV12 (GPU o CPU), encoder H.264 Media Foundation (hardware o software). |
+| `src/Altrove.Capture` | Cattura (Windows.Graphics.Capture), conversione NV12 (GPU o CPU), encoder H.264/HEVC Media Foundation (hardware o software), puntatore di Windows. |
 | `src/Altrove.App` | L'app Windows (WPF). |
 | `tools/Altrove.Cli` | Banco di prova da riga di comando, vedi sotto. |
 | `tests/Altrove.Core.Tests` | Test di protocollo, mDNS e sessione. |
@@ -125,16 +126,37 @@ in Estendi ci sono anche risoluzioni più grandi, per avere più spazio). In Est
 dello schermo virtuale, per ingrandire testi e finestre solo lì. Il PC riparte in un paio di secondi e si ricorda le
 scelte. Con l'input spento basta toccare lo schermo per aprire il pannello.
 
+**Ogni ricevitore ha le sue scelte**: modalità, schermo, risoluzione, fluidità, qualità, formato video e, in Estendi,
+posizione e scala dello schermo virtuale. Selezionando un ricevitore nell'elenco i pulsanti mostrano le sue, e Altrove
+se le ricorda. Encoder, latenza, audio, microfono, tocco e puntatore valgono per tutti.
+
+**Più ricevitori insieme**: mentre uno trasmette se ne seleziona un altro e si preme **Trasmetti**; ognuno ha la sua
+riga di stato nell'elenco, e «Ferma tutti» li ferma insieme. Due tablet in Estendi sono due monitor in più, ognuno
+nella sua posizione. L'audio del PC va a tutti; il «Microfono Altrove» prende la voce del primo che la manda.
+
+**Posizione dello schermo virtuale**: in Estendi si sceglie dove sta il nuovo monitor rispetto allo schermo principale
+(a destra, a sinistra, sopra, sotto); Windows lo mette lì e ci si arriva col mouse da quel lato.
+
+**Formato video**: H.264 va dappertutto; **HEVC (H.265)** dà un'immagine più nitida a parità di bitrate, se la scheda
+video ha un encoder HEVC e il ricevitore un decoder hardware. Altrimenti Altrove trasmette in H.264 da solo.
+
+**Puntatore disegnato dal ricevitore**: il PC manda la forma del puntatore e la sua posizione a parte, e il tablet lo
+disegna sopra il video: si muove subito, senza aspettare l'encoder. È esattamente quello di Windows: Altrove lo fa
+disegnare a Windows stesso, alla misura che ha su quello schermo, quindi anche i puntatori personalizzati, ingranditi
+dalle impostazioni di accessibilità o animati (la rotellina di attesa). Il cursore di testo inverte i colori di quello
+che c'è sotto, cosa che il tablet sopra il video non può fare: quello resta nell'immagine, come prima.
+
 La prima volta Windows può chiedere di permettere ad Altrove l'accesso alla rete: va consentito per le reti private.
 
 ### Banco di prova (`altrove-cli`)
 
 | Comando | A cosa serve |
 |---|---|
-| `altrove-cli list` | Schermi ed encoder H.264 disponibili |
+| `altrove-cli list` | Schermi ed encoder H.264 e HEVC disponibili |
+| `altrove-cli cursor --seconds 20` | Salva in `cursor-N.png` ogni forma del puntatore vista (passaci sopra testo, link, bordi), come la riceve il tablet |
 | `altrove-cli record --seconds 5 --height 720` | Cattura e comprime per qualche secondo, salva il `.h264` e lo ridecodifica con il decoder di Windows per verificarlo; salva anche il primo fotogramma come `.bmp` |
 | `altrove-cli discover` | Elenca i ricevitori annunciati in rete |
-| `altrove-cli send 192.168.1.20` | Trasmette a un ricevitore e stampa le statistiche ogni secondo |
+| `altrove-cli send 192.168.1.20 [--hevc] [--cursor]` | Trasmette a un ricevitore e stampa le statistiche ogni secondo (`--hevc`: H.265; `--cursor`: puntatore disegnato dal ricevitore) |
 | `altrove-cli fake-receiver --port 47811` | Un ricevitore finto su localhost che conta cosa arriva |
 | `altrove-cli announce --port 47811` | Fa annunciare a Windows un ricevitore di prova, per testare la ricerca |
 | `altrove-cli analyze file.h264` | Conta le unità NAL per tipo e quanto del flusso è riempitivo; lo ridecodifica e salva il primo fotogramma come `.bmp` |
@@ -153,8 +175,8 @@ La prima volta Windows può chiedere di permettere ad Altrove l'accesso alla ret
 
 Usa il [Virtual Display Driver](third_party/VirtualDisplayDriver/README.md) (MIT, firmato da SignPath Foundation):
 la prima volta che scegli **Estendi**, Altrove lo installa (Windows chiede il permesso). Durante la trasmissione
-il driver espone un monitor della misura dello schermo del ricevitore, a destra degli altri; a fine trasmissione
-Altrove lo stacca dal desktop. Le impostazioni del driver stanno in `C:\ProgramData\Altrove\VirtualDisplay`.
+il driver espone un monitor della misura dello schermo del ricevitore, nella posizione scelta (uno per ricevitore in
+Estendi); a fine trasmissione Altrove lo stacca dal desktop. Le impostazioni del driver stanno in `C:\ProgramData\Altrove\VirtualDisplay`.
 In una sessione Desktop remoto il monitor virtuale non si vede: va usato dal PC stesso.
 
 Opzioni comuni: `--fps`, `--height`, `--kbps`, `--monitor N`, `--software` (forza l'encoder software).

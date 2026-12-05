@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Windows;
 using Altrove.Capture;
-using Altrove.Capture.Audio;
 using Altrove.Capture.Input;
 using Altrove.Capture.Microphone;
 using Altrove.Capture.VirtualDisplay;
@@ -16,9 +15,16 @@ namespace Altrove.App;
 public sealed partial class ReceiverItem : ObservableObject
 {
     public required string Id { get; init; }
-    public required string Host { get; init; }
-    public required int Port { get; init; }
     public bool IsManual { get; init; }
+
+    // A receiver found again with another address keeps its entry (and the stream going to it).
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Address), nameof(Detail))]
+    private string _host = "";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Address), nameof(Detail))]
+    private int _port;
 
     [ObservableProperty]
     private string _name = "";
@@ -26,8 +32,32 @@ public sealed partial class ReceiverItem : ObservableObject
     [ObservableProperty]
     private bool _isOnline;
 
+    /// <summary>The stream to this receiver, if any (several receivers can stream at once).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsActive), nameof(Activity))]
+    private SessionState _state = SessionState.Idle;
+
+    /// <summary>What its stream is doing, or how the last one ended.</summary>
+    [ObservableProperty]
+    private string _status = "";
+
+    [ObservableProperty]
+    private bool _hasError;
+
+    [ObservableProperty]
+    private string _stats = "";
+
     public string Address => Host.Contains(':') ? $"[{Host}]:{Port}" : $"{Host}:{Port}";
     public string Detail => IsManual ? $"{Address} · aggiunto a mano" : $"{Address} · trovato in rete";
+    public bool IsActive => State != SessionState.Idle;
+
+    public string Activity => State switch
+    {
+        SessionState.Connecting => "Collegamento…",
+        SessionState.Streaming => "In trasmissione",
+        SessionState.Reconnecting => "Riprovo a collegarmi…",
+        _ => "",
+    };
 }
 
 /// <summary>One pill in a row of choices (screen, resolution, frame rate, bitrate).</summary>
@@ -36,17 +66,28 @@ public sealed partial class Choice<T> : ObservableObject
     public required string Label { get; init; }
     public required T Value { get; init; }
     public bool IsAvailable { get; init; } = true;
+    public string? Hint { get; init; }
 
     [ObservableProperty]
     private bool _isSelected;
 }
 
-public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
+/// <summary>
+/// The window: the receivers, the choices of the selected one (each receiver has its own, remembered) and the
+/// choices shared by all. Each receiver streaming has its <see cref="ReceiverStream"/>; several can stream at once.
+/// </summary>
+public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, IStreamHost
 {
     private readonly AppSettings _settings = AppSettings.Load();
     private readonly MdnsBrowser _browser = new();
-    private SenderSession? _session;
-    private ScreenVideoSource? _source;
+    private readonly Dictionary<string, ReceiverStream> _streams = [];
+    private readonly AudioHub _audio = new();
+    private readonly MicHub _mic = new();
+    private readonly SemaphoreSlim _displayLock = new(1, 1);
+    private bool _loadingProfile;
+    private bool _choiceQueued;
+    private string _generalStatus = "Scegli un ricevitore e premi Trasmetti.";
+    private bool _generalError;
 
     public MainViewModel()
     {
@@ -63,21 +104,32 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         ModeChoices.Add(new Choice<string> { Label = "Duplica", Value = StreamModes.Mirror });
         ModeChoices.Add(new Choice<string> { Label = "Estendi", Value = StreamModes.Extend });
-        Select(ModeChoices, ModeChoices.FirstOrDefault(c => c.Value == _settings.Mode) ?? ModeChoices[0]);
         foreach (var choice in ModeChoices)
             choice.PropertyChanged += (_, _) => OnPropertyChanged(nameof(IsExtend));
 
         foreach (var (label, value) in new[] { ("Automatica", 0), ("2160p", 2160), ("1440p", 1440), ("1080p", 1080), ("720p", 720) })
             ResolutionChoices.Add(new Choice<int> { Label = label, Value = value });
-        SelectHeight(_settings.MaxHeight);
 
         foreach (var fps in new[] { 60, 30 })
             FpsChoices.Add(new Choice<int> { Label = $"{fps} fps", Value = fps });
-        Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == _settings.Fps) ?? FpsChoices[0]);
 
         foreach (var mbps in new[] { 6, 12, 20, 30 })
             BitrateChoices.Add(new Choice<int> { Label = $"{mbps} Mbit/s", Value = mbps });
-        Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == _settings.BitrateMbps) ?? BitrateChoices[1]);
+
+        CodecChoices.Add(new Choice<string> { Label = "H.264", Value = VideoCodecs.H264 });
+        var hevc = H264Encoder.HasHardwareHevc;
+        CodecChoices.Add(new Choice<string>
+        {
+            Label = "HEVC (H.265)",
+            Value = VideoCodecs.Hevc,
+            IsAvailable = hevc,
+            Hint = hevc
+                ? "Più nitido a parità di bitrate. Se il ricevitore non lo decodifica, Altrove trasmette in H.264."
+                : "La scheda video di questo PC non ha un encoder HEVC.",
+        });
+
+        foreach (var position in MonitorPositions.All)
+            PositionChoices.Add(new Choice<string> { Label = PositionLabel(position), Value = position });
 
         _softwareEncoder = _settings.SoftwareEncoder;
         _allowTouch = _settings.AllowTouch;
@@ -85,11 +137,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _useTabletMic = _settings.UseTabletMic;
         _adaptiveBitrate = _settings.AdaptiveBitrate;
         _lowLatency = _settings.LowLatency;
-        _pairing = new PcPairing(_settings);
-        SelectedReceiver = Receivers.FirstOrDefault(r => r.Id == _settings.LastReceiverId);
+        _receiverDrawsCursor = _settings.ReceiverDrawsCursor;
+        Pairing = new PcPairing(_settings);
+        _selectedReceiver = Receivers.FirstOrDefault(r => r.Id == _settings.LastReceiverId);
+        LoadProfile(_settings.ProfileFor(_selectedReceiver?.Id));
 
-        // While streaming, a choice made on the PC applies at once, like one from the receiver's panel.
-        foreach (var choice in ModeChoices.Cast<ObservableObject>().Concat(ResolutionChoices).Concat(FpsChoices).Concat(BitrateChoices))
+        // A choice applies to the selected receiver, at once if it is streaming.
+        foreach (var choice in AllChoices())
             choice.PropertyChanged += OnChoiceChanged;
         foreach (var collection in new System.Collections.Specialized.INotifyCollectionChanged[] { ResolutionChoices, MonitorChoices })
             collection.CollectionChanged += (_, e) =>
@@ -97,14 +151,23 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 foreach (var added in e.NewItems?.OfType<ObservableObject>() ?? [])
                     added.PropertyChanged += OnChoiceChanged;
             };
-        foreach (var choice in MonitorChoices)
-            choice.PropertyChanged += OnChoiceChanged;
 
         _browser.Changed += found => Application.Current?.Dispatcher.BeginInvoke(() => Merge(found));
         _browser.Start();
         _ = ProbeManualAddressesAsync(_probing.Token);
         _ = CheckForUpdatesInBackgroundAsync();
     }
+
+    private IEnumerable<ObservableObject> AllChoices() => ModeChoices.Cast<ObservableObject>().Concat(MonitorChoices)
+        .Concat(ResolutionChoices).Concat(FpsChoices).Concat(BitrateChoices).Concat(CodecChoices).Concat(PositionChoices);
+
+    private static string PositionLabel(string position) => position switch
+    {
+        MonitorPositions.Left => "A sinistra",
+        MonitorPositions.Above => "Sopra",
+        MonitorPositions.Below => "Sotto",
+        _ => "A destra",
+    };
 
     // ---- Addresses typed by hand: nothing announces them, so ask them ----
 
@@ -116,11 +179,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         while (!token.IsCancellationRequested)
         {
-            // The one streaming is online by definition; leave its connection alone.
+            // Those streaming are online by definition; leave their connections alone.
             var items = Receivers.Where(r => r.IsManual).ToList();
-            var streamingTo = State != SessionState.Idle ? SelectedReceiver : null;
             var results = await Task.WhenAll(items.Select(async item =>
-                item == streamingTo || await ReceiverProbe.IsReachableAsync(item.Host, item.Port, ReceiverProbe.DefaultTimeout, token)));
+                item.IsActive || await ReceiverProbe.IsReachableAsync(item.Host, item.Port, ReceiverProbe.DefaultTimeout, token)));
             for (var i = 0; i < items.Count; i++)
                 items[i].IsOnline = results[i];
             try
@@ -139,9 +201,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
         Application.Current?.Dispatcher.BeginInvoke(() =>
         {
-            // While streaming the list stays as it is: Estendi's own monitor comes and goes, and a change of
+            // While streaming the list stays as it is: Estendi's own monitors come and go, and a change of
             // screen goes through the choices like any other.
-            if (State != SessionState.Idle)
+            if (_streams.Count > 0)
                 return;
             // The virtual monitor is there only while Estendi streams. Windows can put it back by itself, e.g.
             // when a monitor wakes up and it restores the layout it remembers with all screens extended.
@@ -163,8 +225,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     /// <summary>
-    /// Reads the screens again, keeping the chosen one if it is still there. The virtual monitor is Estendi's
-    /// business, never a screen to duplicate, unless it is the only one on the desktop: a PC with no monitor
+    /// Reads the screens again, keeping the chosen one if it is still there. The virtual monitors are Estendi's
+    /// business, never a screen to duplicate, unless one is the only screen on the desktop: a PC with no monitor
     /// turned on shows its desktop there, and the receiver can only duplicate that.
     /// </summary>
     private void RefreshMonitors()
@@ -173,12 +235,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         var monitors = all.Where(m => !m.IsVirtual).ToList();
         if (monitors.Count == 0)
             monitors = all.ToList();
-        var chosen = Selected(MonitorChoices)?.DeviceName ?? _settings.LastMonitor;
+        var chosen = Selected(MonitorChoices)?.DeviceName ?? _settings.ProfileFor(SelectedReceiver?.Id).Monitor ?? _settings.LastMonitor;
         if (MonitorChoices.Select(c => c.Value with { Handle = IntPtr.Zero }).SequenceEqual(monitors.Select(m => m with { Handle = IntPtr.Zero })))
         {
             // Same screens: only the handles may be stale.
             if (Selected(MonitorChoices) is null)
-                Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == chosen) ?? MonitorChoices.FirstOrDefault());
+                SelectQuietly(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == chosen) ?? MonitorChoices.FirstOrDefault());
             return;
         }
         App.Log(monitors.Count == 0
@@ -187,84 +249,127 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         App.Log("Uscite video: " + string.Join("; ", DisplaySettings.List().Where(d => d.MonitorId.Length > 0)
             .Select(d => $"{d.Name} {d.AdapterId} {d.MonitorId}{(d.AttachedToDesktop ? " (sul desktop)" : "")}"))
             + $". Schermo virtuale: {(VirtualMonitor.IsOnDesktop ? (VirtualMonitor.IsDuplicating() ? "duplica un altro schermo" : "estende il desktop") : "staccato")}.");
-        MonitorChoices.Clear();
-        foreach (var monitor in monitors)
-            MonitorChoices.Add(new Choice<MonitorInfo> { Label = monitor.DisplayName, Value = monitor });
-        Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == chosen) ?? MonitorChoices.FirstOrDefault());
+        _loadingProfile = true;
+        try
+        {
+            MonitorChoices.Clear();
+            foreach (var monitor in monitors)
+                MonitorChoices.Add(new Choice<MonitorInfo> { Label = monitor.DisplayName, Value = monitor });
+            Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == chosen) ?? MonitorChoices.FirstOrDefault());
+        }
+        finally
+        {
+            _loadingProfile = false;
+        }
     }
 
-    // ---- Choices changed on the PC during a stream ----
+    // ---- The selected receiver's choices (its profile) ----
 
-    /// <summary>The choices the running stream was started with.</summary>
-    private (string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software, bool LowLatency)? _applied;
+    /// <summary>The chips show this profile; changing them does not count as a change of the user's.</summary>
+    private void LoadProfile(ReceiverProfile profile)
+    {
+        _loadingProfile = true;
+        try
+        {
+            Select(ModeChoices, ModeChoices.FirstOrDefault(c => c.Value == profile.Mode) ?? ModeChoices[0]);
+            if (MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == profile.Monitor) is { } screen)
+                Select(MonitorChoices, screen);
+            else if (Selected(MonitorChoices) is null)
+                Select(MonitorChoices, MonitorChoices.FirstOrDefault());
+            SelectHeight(profile.MaxHeight);
+            Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == profile.Fps) ?? FpsChoices[0]);
+            Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == profile.BitrateMbps) ?? BitrateChoices[1]);
+            Select(CodecChoices, CodecChoices.FirstOrDefault(c => c.Value == profile.Codec && c.IsAvailable) ?? CodecChoices[0]);
+            Select(PositionChoices, PositionChoices.FirstOrDefault(c => c.Value == profile.Position) ?? PositionChoices[0]);
+        }
+        finally
+        {
+            _loadingProfile = false;
+        }
+        OnPropertyChanged(nameof(IsExtend));
+    }
 
-    private (string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software, bool LowLatency) CurrentChoices() =>
-        (Selected(ModeChoices), Selected(MonitorChoices)?.DeviceName, Selected(ResolutionChoices), Selected(FpsChoices), Selected(BitrateChoices), SoftwareEncoder, LowLatency);
+    /// <summary>The profile the chips show, for the selected receiver.</summary>
+    private ReceiverProfile CurrentProfile()
+    {
+        var stored = _settings.ProfileFor(SelectedReceiver?.Id);
+        return new ReceiverProfile(
+            Selected(ModeChoices) ?? StreamModes.Mirror,
+            Selected(MonitorChoices)?.DeviceName ?? stored.Monitor,
+            Selected(ResolutionChoices),
+            Selected(FpsChoices),
+            Selected(BitrateChoices),
+            Selected(CodecChoices) ?? VideoCodecs.H264,
+            Selected(PositionChoices) ?? MonitorPositions.Right,
+            stored.Scale);
+    }
 
     /// <summary>Settings can be changed while idle and while streaming, not while connecting or reconnecting.</summary>
     public bool CanChangeChoices => State is SessionState.Idle or SessionState.Streaming;
 
     private void OnChoiceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == "IsSelected")
-            QueueLocalChange();
+        if (e.PropertyName != "IsSelected" || _loadingProfile || _choiceQueued)
+            return;
+        // After the current event: one change of chip unselects one and selects another.
+        _choiceQueued = true;
+        Application.Current?.Dispatcher.BeginInvoke(ApplyChoices);
     }
 
-    // After the current event: one change of chip unselects one and selects another.
-    private void QueueLocalChange()
+    private void ApplyChoices()
     {
-        if (State == SessionState.Streaming)
-            Application.Current?.Dispatcher.BeginInvoke(() => _ = ApplyLocalChangesAsync());
+        _choiceQueued = false;
+        var profile = CurrentProfile();
+        if (SelectedReceiver is not { } receiver)
+        {
+            _settings.Remember(null, profile);
+            return;
+        }
+        if (profile == _settings.ProfileFor(receiver.Id) && !_streams.ContainsKey(receiver.Id))
+            return;
+        _settings.Remember(receiver.Id, profile);
+        if (_streams.TryGetValue(receiver.Id, out var stream) && stream.State == SessionState.Streaming)
+            _ = stream.ApplyAsync(profile);
     }
 
-    private async Task ApplyLocalChangesAsync()
+    partial void OnSelectedReceiverChanged(ReceiverItem? value)
     {
-        await _reconfiguring.WaitAsync();
-        try
-        {
-            if (_session is not { } session || State != SessionState.Streaming || _applied is not { } applied || CurrentChoices() == applied)
-                return;
-            if (IsExtend && !await EnsureVirtualDisplayDriverAsync())
-            {
-                RestoreChoices(applied);
-                return;
-            }
-            SaveChoices();
-            try
-            {
-                await StartStreamAsync(session, CancellationToken.None);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException
-                or SharpGen.Runtime.SharpGenException or System.Runtime.InteropServices.COMException)
-            {
-                RestoreChoices(applied);
-                SaveChoices();
-                await StartStreamAsync(session, CancellationToken.None);
-                ShowError($"Non sono riuscito a cambiare: {ex.Message}");
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Cambio impostazioni dal PC fallito: {ex}");
-            await StopAsync(null);
-            ShowError($"La trasmissione si è fermata cambiando le impostazioni: {ex.Message}");
-        }
-        finally
-        {
-            _reconfiguring.Release();
-        }
+        LoadProfile(_streams.TryGetValue(value?.Id ?? "", out var stream) ? stream.Profile : _settings.ProfileFor(value?.Id));
+        RefreshView();
     }
 
-    private void RestoreChoices((string? Mode, string? Monitor, int Height, int Fps, int Mbps, bool Software, bool LowLatency) choices)
+    // ---- What the window shows: the selected receiver's stream ----
+
+    private void RefreshView()
     {
-        Select(ModeChoices, ModeChoices.FirstOrDefault(c => c.Value == choices.Mode));
-        Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == choices.Monitor));
-        SelectHeight(choices.Height);
-        Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == choices.Fps));
-        Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == choices.Mbps));
-        SoftwareEncoder = choices.Software;
-        LowLatency = choices.LowLatency;
+        var item = SelectedReceiver;
+        State = item?.State ?? SessionState.Idle;
+        var own = item is { Status.Length: > 0 };
+        Status = own ? item!.Status : _generalStatus;
+        HasError = own ? item!.HasError : _generalError;
+        Stats = item?.Stats ?? "";
+        OnPropertyChanged(nameof(TrayText));
+        OnPropertyChanged(nameof(CanStopAll));
+        StopAllCommand.NotifyCanExecuteChanged();
     }
+
+    /// <summary>A message about the selected receiver (or about Altrove, with none selected).</summary>
+    private void Say(string message, bool error = false)
+    {
+        if (SelectedReceiver is { } receiver)
+        {
+            receiver.Status = message;
+            receiver.HasError = error;
+        }
+        else
+        {
+            _generalStatus = message;
+            _generalError = error;
+        }
+        RefreshView();
+    }
+
+    private void ShowError(string message) => Say(message, error: true);
 
     // ---- Updates (Velopack, from the GitHub releases) ----
 
@@ -428,16 +533,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public ObservableCollection<Choice<int>> ResolutionChoices { get; } = [];
     public ObservableCollection<Choice<int>> FpsChoices { get; } = [];
     public ObservableCollection<Choice<int>> BitrateChoices { get; } = [];
+    public ObservableCollection<Choice<string>> CodecChoices { get; } = [];
+    public ObservableCollection<Choice<string>> PositionChoices { get; } = [];
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(StartStopCommand))]
-    [NotifyPropertyChangedFor(nameof(CanRemoveSelected))]
+    [NotifyPropertyChangedFor(nameof(CanRemoveSelected), nameof(ChoicesTitle))]
     private ReceiverItem? _selectedReceiver;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(AddAddressCommand))]
     private string _manualAddress = "";
 
+    /// <summary>The selected receiver's stream.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(StartStopLabel), nameof(IsIdle), nameof(CanChangeChoices))]
     [NotifyCanExecuteChangedFor(nameof(StartStopCommand))]
@@ -452,13 +560,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     private bool _hasError;
 
-    [ObservableProperty]
-    private bool _softwareEncoder;
-
     public bool IsIdle => State == SessionState.Idle;
 
     /// <summary>The notification area icon's tooltip.</summary>
-    public string TrayText => State == SessionState.Idle ? "Altrove" : $"Altrove – {Status}";
+    public string TrayText => _streams.Count switch
+    {
+        0 => "Altrove",
+        1 => $"Altrove – {_streams.Values.First().Receiver.Status}",
+        _ => $"Altrove – in trasmissione su {string.Join(", ", _streams.Values.Select(s => s.Name))}",
+    };
 
     /// <summary>True the first time only: then the window says once that X leaves Altrove running.</summary>
     public bool TakeTrayHint()
@@ -472,21 +582,28 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>Estendi chosen: the screen row does not apply, a new monitor of the receiver's size is made.</summary>
     public bool IsExtend => Selected(ModeChoices) == StreamModes.Extend;
-    public bool CanRemoveSelected => SelectedReceiver?.IsManual == true;
+    public bool CanRemoveSelected => SelectedReceiver?.IsManual == true && !SelectedReceiver.IsActive;
+    public string ChoicesTitle => SelectedReceiver is { } receiver ? $"PER {receiver.Name.ToUpperInvariant()}" : "MODALITÀ";
     public string StartStopLabel => State switch
     {
         SessionState.Idle => "Trasmetti",
         SessionState.Connecting => "Annulla",
+        SessionState.Reconnecting => "Annulla",
         _ => "Ferma",
     };
 
     public bool HasReceivers => Receivers.Count > 0;
 
+    // ---- Choices shared by all receivers ----
+
+    [ObservableProperty]
+    private bool _softwareEncoder;
+
     partial void OnSoftwareEncoderChanged(bool value)
     {
         _settings.SoftwareEncoder = value;
         _settings.Save();
-        QueueLocalChange();
+        RefreshAllStreams();
     }
 
     /// <summary>The bitrate goes down when the network falls behind, and back up to the chosen one.</summary>
@@ -497,13 +614,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         _settings.AdaptiveBitrate = value;
         _settings.Save();
-        if (_session is { } session)
-            session.AdaptBitrate = value;
+        foreach (var stream in _streams.Values)
+            stream.SetAdaptiveBitrate(value);
     }
 
     /// <summary>
     /// "Riduci la latenza al minimo": the encoder's fastest preset, a short send queue, and on the
-    /// receiver Wi-Fi kept awake, a short queue and a tighter decoder loop. While streaming it restarts the stream.
+    /// receiver Wi-Fi kept awake, a short queue and a tighter decoder loop. While streaming it restarts the streams.
     /// </summary>
     [ObservableProperty]
     private bool _lowLatency;
@@ -512,14 +629,53 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         _settings.LowLatency = value;
         _settings.Save();
-        QueueLocalChange();
+        RefreshAllStreams();
     }
 
-    /// <summary>The receiver may work the PC by touch (taps become clicks on the streamed screen).</summary>
+    /// <summary>
+    /// A receiver that can draw the PC's pointer itself, with the exact shape Windows shows: it moves as soon as the
+    /// mouse does, without waiting for the video.
+    /// </summary>
+    [ObservableProperty]
+    private bool _receiverDrawsCursor;
+
+    partial void OnReceiverDrawsCursorChanged(bool value)
+    {
+        _settings.ReceiverDrawsCursor = value;
+        _settings.Save();
+        RefreshAllStreams();
+    }
+
+    /// <summary>The streams start their picture again if a shared choice they use changed (after the current event).</summary>
+    private void RefreshAllStreams() => Application.Current?.Dispatcher.BeginInvoke(() =>
+    {
+        foreach (var stream in _streams.Values.ToList())
+            _ = stream.RefreshAsync();
+    });
+
+    private void SendSettingsToAll()
+    {
+        foreach (var stream in _streams.Values)
+            stream.SendSettings();
+    }
+
+    /// <summary>The receivers may work the PC by touch (taps become clicks on the streamed screen).</summary>
     [ObservableProperty]
     private bool _allowTouch;
 
-    /// <summary>The PC's sound goes to the receiver too (if it can play it).</summary>
+    partial void OnAllowTouchChanged(bool value)
+    {
+        _settings.AllowTouch = value;
+        _settings.Save();
+        foreach (var stream in _streams.Values)
+        {
+            if (!value)
+                stream.ReleaseInput();
+            stream.SendSettings();
+        }
+    }
+
+    /// <summary>The PC's sound goes to the receivers too (those that can play it).</summary>
     [ObservableProperty]
     private bool _sendAudio;
 
@@ -527,26 +683,24 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         _settings.SendAudio = value;
         _settings.Save();
-        // While streaming, from the PC or from the receiver's panel: on or off at once.
-        if (_session is { } session && State == SessionState.Streaming)
+        // While streaming, from the PC or from a receiver's panel: on or off at once.
+        foreach (var stream in _streams.Values)
         {
+            if (stream.Session is not { } session || stream.State != SessionState.Streaming)
+                continue;
             if (value)
-                StartAudio(session);
+                _audio.Add(session);
             else
-                StopAudio(session);
-            session.SendSettings(CurrentSettings(null));
+                _audio.Remove(session);
         }
+        SendSettingsToAll();
     }
-
-    private LoopbackAudio? _audio;
 
     // ---- The receiver's microphone as "Microfono Altrove" ----
 
     /// <summary>The tablet's microphone becomes a Windows microphone (needs usbip-win2, installed once).</summary>
     [ObservableProperty]
     private bool _useTabletMic;
-
-    private MicBridge? _mic;
 
     partial void OnUseTabletMicChanged(bool value)
     {
@@ -558,33 +712,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
         ApplyMic();
-        if (_session is { } session && State == SessionState.Streaming)
-            session.SendSettings(CurrentSettings(null));
+        SendSettingsToAll();
     }
 
-    /// <summary>The bridge runs while streaming with the box ticked and usbip-win2 installed.</summary>
-    private void ApplyMic()
-    {
-        var wanted = UseTabletMic && UsbIpSetup.IsInstalled && _session is not null;
-        if (wanted && _mic is null)
-        {
-            try
-            {
-                _mic = new MicBridge();
-                App.Log("Microfono Altrove acceso.");
-            }
-            catch (System.Net.Sockets.SocketException ex)
-            {
-                App.Log($"Microfono Altrove non avviato: {ex.Message}");
-            }
-        }
-        else if (!wanted && _mic is not null)
-        {
-            App.Log($"Microfono Altrove spento: ricevuti {_mic.PacketsReceived} pacchetti di voce, {_mic.SecondsDecoded:0.0} s decodificati.");
-            _mic.Dispose();
-            _mic = null;
-        }
-    }
+    /// <summary>The bridge runs while something streams with the box ticked and usbip-win2 installed.</summary>
+    private void ApplyMic() => _mic.Apply(UseTabletMic && UsbIpSetup.IsInstalled && _streams.Values.Any(s => s.Session is not null));
 
     /// <summary>
     /// The first time: explain, then install the bundled usbip-win2 drivers through an elevated copy of Altrove
@@ -622,8 +754,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (process.ExitCode == App.ExitRestartNeeded)
                 MessageBox.Show("Il microfono è installato. Riavvia Windows prima di usarlo.", "Altrove – microfono");
             ApplyMic();
-            if (_session is { } session && State == SessionState.Streaming)
-                session.SendSettings(CurrentSettings(null));
+            SendSettingsToAll();
         }
         catch (System.ComponentModel.Win32Exception)
         {
@@ -633,96 +764,34 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    /// <summary>The format this receiver plays best, or null if it plays none (older receivers).</summary>
-    private static string? AudioCodecFor(SenderSession? session) =>
-        session is null ? null
-        : session.ReceiverPlays(AudioCodecs.Opus) ? AudioCodecs.Opus
-        : session.ReceiverPlays(AudioCodecs.Pcm) ? AudioCodecs.Pcm
-        : null;
-
-    private void StartAudio(SenderSession session)
-    {
-        if (_audio is not null || AudioCodecFor(session) is not { } codec)
-            return;
-        try
-        {
-            var audio = new LoopbackAudio(codec);
-            session.StartAudio(audio.Format);
-            audio.PacketReady += (packet, time) => session.SendAudio(packet, time);
-            audio.Failed += ex => App.Log($"Audio interrotto: {ex.Message}");
-            audio.Start();
-            _audio = audio;
-            App.Log($"Audio acceso: {codec}, da «{audio.DeviceName}».");
-        }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
-        {
-            App.Log($"Audio non disponibile: {ex.Message}");
-        }
-    }
-
-    private void StopAudio(SenderSession session)
-    {
-        App.Log($"Audio spento (era {(_audio is null ? "già spento" : "acceso")}).");
-        _audio?.Dispose();
-        _audio = null;
-        session.StopAudio();
-    }
-
-    partial void OnAllowTouchChanged(bool value)
-    {
-        _settings.AllowTouch = value;
-        _settings.Save();
-        if (!value && _streamTarget is { } target)
-        {
-            // Fingers still down, or a button held by a trackpad drag, would stay pressed.
-            _touch?.SetTarget(target);
-            _mouse?.ReleaseButtons();
-        }
-        if (_session is { } session && State == SessionState.Streaming)
-            session.SendSettings(CurrentSettings(null));
-    }
-
-    private static void Select<T>(IEnumerable<Choice<T>> choices, Choice<T>? chosen)
-    {
-        foreach (var choice in choices)
-            choice.IsSelected = ReferenceEquals(choice, chosen);
-    }
-
-    private static T? Selected<T>(IEnumerable<Choice<T>> choices) => choices.FirstOrDefault(c => c.IsSelected) is { } c ? c.Value : default;
-
     private void Merge(IReadOnlyList<DiscoveredReceiver> found)
     {
         var ids = found.Select(f => f.Id).ToHashSet();
         // The selected one stays while it is away, unless the same device is listed again under another id
         // (first seen by address alone, then with its own id): then the selection moves to that entry.
-        var moved = SelectedReceiver is { IsManual: false } selected && !ids.Contains(selected.Id)
+        var moved = SelectedReceiver is { IsManual: false, IsActive: false } selected && !ids.Contains(selected.Id)
             ? found.FirstOrDefault(f => f.Host == selected.Host && f.Port == selected.Port)
             : null;
-        foreach (var gone in Receivers.Where(r => !r.IsManual && !ids.Contains(r.Id) && (r != SelectedReceiver || moved is not null)).ToList())
+        // One streaming stays too: it is trying to reconnect, or its stream goes on while discovery missed an answer.
+        foreach (var gone in Receivers.Where(r => !r.IsManual && !r.IsActive && !ids.Contains(r.Id) && (r != SelectedReceiver || moved is not null)).ToList())
             Receivers.Remove(gone);
         foreach (var item in Receivers.Where(r => !r.IsManual))
             item.IsOnline = ids.Contains(item.Id);
         foreach (var receiver in found)
         {
             var existing = Receivers.FirstOrDefault(r => !r.IsManual && r.Id == receiver.Id);
-            if (existing is not null && existing.Host == receiver.Host && existing.Port == receiver.Port)
+            if (existing is not null)
             {
+                // Same entry even with a new address: a stream to it reconnects there.
                 existing.Name = receiver.Name;
+                existing.Host = receiver.Host;
+                existing.Port = receiver.Port;
                 if (receiver == moved)
                     SelectedReceiver = existing;
                 continue;
             }
-            var index = existing is null ? Receivers.Count(r => !r.IsManual) : Receivers.IndexOf(existing);
             var item = new ReceiverItem { Id = receiver.Id, Host = receiver.Host, Port = receiver.Port, Name = receiver.Name, IsOnline = true };
-            if (existing is not null)
-            {
-                var wasSelected = existing == SelectedReceiver;
-                Receivers[index] = item;
-                if (wasSelected)
-                    SelectedReceiver = item;
-            }
-            else
-                Receivers.Insert(index, item);
+            Receivers.Insert(Receivers.Count(r => !r.IsManual), item);
             if (receiver == moved || (SelectedReceiver is null && receiver.Id == _settings.LastReceiverId))
                 SelectedReceiver = item;
         }
@@ -763,7 +832,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand]
     private void RemoveSelected()
     {
-        if (SelectedReceiver is not { IsManual: true } item)
+        if (SelectedReceiver is not { IsManual: true, IsActive: false } item)
             return;
         Receivers.Remove(item);
         _settings.ManualAddresses.RemoveAll(a => a == item.Address);
@@ -772,272 +841,188 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(HasReceivers));
     }
 
-    private bool CanStartStop() => State != SessionState.Idle || SelectedReceiver is not null;
+    private bool CanStartStop() => SelectedReceiver is not null;
 
-    private CancellationTokenSource? _connecting;
-    private readonly PcPairing _pairing;
+    public PcPairing Pairing { get; }
 
+    /// <summary>The button acts on the selected receiver: starts its stream, or cancels or stops it.</summary>
     [RelayCommand(CanExecute = nameof(CanStartStop))]
     private async Task StartStop()
     {
-        switch (State)
+        if (SelectedReceiver is not { } receiver)
+            return;
+        if (_streams.TryGetValue(receiver.Id, out var running))
         {
-            case SessionState.Connecting:
-            case SessionState.Reconnecting:
-                _connecting?.Cancel();
-                return;
-            case SessionState.Streaming:
-                await StopAsync("Trasmissione fermata.");
-                return;
+            await running.CancelOrStopAsync();
+            return;
         }
 
-        var receiver = SelectedReceiver!;
         RefreshMonitors();
+        var profile = CurrentProfile();
         // Estendi makes its own screen; only Duplica needs one of the PC's.
-        if (!IsExtend && Selected(MonitorChoices) is null)
+        if (!profile.IsExtend && MonitorChoices.Count == 0)
         {
             ShowError("Windows non vede nessuno schermo da duplicare: controlla che il monitor del PC sia acceso e collegato, oppure scegli Estendi.");
             return;
         }
-        SaveChoices();
-        if (IsExtend && !await EnsureVirtualDisplayDriverAsync())
+        _settings.Remember(receiver.Id, profile);
+        if (profile.IsExtend && !await EnsureVirtualDisplayDriverAsync())
             return;
+        if (_streams.ContainsKey(receiver.Id))
+            return; // started meanwhile (the driver's installation waits for the user)
 
-        State = SessionState.Connecting;
-        HasError = false;
-        Stats = "";
-        Status = $"Collegamento a {receiver.Name}…";
-        _connecting = new CancellationTokenSource();
-        try
-        {
-            await ConnectAndStreamAsync(receiver, _connecting.Token);
-            State = SessionState.Streaming;
-        }
-        catch (PairingCancelledException)
-        {
-            await StopAsync("Collegamento annullato: serve il PIN che mostra il ricevitore.");
-        }
-        catch (OperationCanceledException) when (_connecting?.IsCancellationRequested == true)
-        {
-            await StopAsync("Collegamento annullato.");
-        }
-        catch (OperationCanceledException)
-        {
-            // The connection's own timeout, not the user.
-            await StopAsync(null);
-            ShowError($"{receiver.Name} non ha risposto in tempo. Controlla che l'app Altrove sia aperta sul ricevitore.");
-        }
-        catch (Exception ex)
-        {
-            await StopAsync(null);
-            ShowError(Describe(ex, receiver));
-        }
-    }
-
-    /// <summary>
-    /// Connects (pairing if the receiver wants it) and starts picture, input, sound and microphone: everything a
-    /// stream needs, the first time and after a lost connection.
-    /// </summary>
-    private async Task ConnectAndStreamAsync(ReceiverItem receiver, CancellationToken token)
-    {
-        // Estendi may start with no screen to duplicate: the injectors get the virtual monitor before any input.
-        var monitor = Selected(MonitorChoices) ?? new MonitorInfo(IntPtr.Zero, "", 0, 0, 1, 1, true, 1);
-        List<string> features = [Features.Configure, Features.Scale, Features.Audio, Features.Mic, Features.Pairing];
-        // Always offered: the PC's check box can turn them on and off during the stream.
-        features.AddRange([Features.Touch, Features.Mouse, Features.Keyboard]);
-        var self = new HelloMessage(AltroveProtocol.Version, Roles.Sender, _settings.DeviceId, Environment.MachineName,
-            typeof(MainViewModel).Assembly.GetName().Version?.ToString(3), Features: features);
-        var session = await SenderSession.ConnectAsync(ReceiverAddress.ToUri(receiver.Host, receiver.Port), self, _pairing, token);
-        _session = session;
-        _textInputSent = false;
-        _receiverName = receiver.Name = session.Receiver.Name is { Length: > 0 } name ? name : receiver.Name;
-        session.AdaptBitrate = AdaptiveBitrate;
-        session.StatsUpdated += OnStats;
-        session.Closed += why => Application.Current?.Dispatcher.BeginInvoke(() => _ = OnSessionClosedAsync(session, why));
-        session.ConfigureRequested += request => Application.Current?.Dispatcher.BeginInvoke(() => _ = ConfigureAsync(request));
-        try
-        {
-            _touch = new TouchInjector(monitor);
-            session.TouchReceived += OnTouch;
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            _touch = null; // Windows too old for synthetic touch: stream without it
-        }
-        _mouse = new MouseInjector(monitor);
-        session.MouseReceived += OnMouse;
-        _keyboard = new KeyboardInjector();
-        session.KeyReceived += OnKey;
-
-        await StartStreamAsync(session, token);
-        // The receiver's microphone goes to "Microfono Altrove" whenever a bridge is running.
-        session.MicStarted += format => _mic?.Begin(format);
-        session.MicStopped += () => _mic?.End();
-        session.MicPacketReceived += packet => _mic?.Push(packet);
-        if (SendAudio)
-            StartAudio(session);
+        _generalStatus = "";
+        _generalError = false;
+        var stream = new ReceiverStream(this, receiver, profile);
+        _streams[receiver.Id] = stream;
+        receiver.HasError = false;
+        RefreshView();
+        await stream.StartAsync();
         ApplyMic();
-        session.SendSettings(CurrentSettings(null)); // the first settings went out before sound and microphone were on
     }
 
-    // ---- A lost connection: try again for a while, with the same choices ----
+    public bool CanStopAll => _streams.Count > 1;
 
-    private static readonly TimeSpan ReconnectFor = TimeSpan.FromMinutes(2);
-    private static readonly TimeSpan ReconnectEvery = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan ReconnectProbeTimeout = TimeSpan.FromSeconds(4);
-
-    private async Task OnSessionClosedAsync(SenderSession session, string why)
+    /// <summary>Stops every stream (two tablets as two monitors, say).</summary>
+    [RelayCommand(CanExecute = nameof(CanStopAll))]
+    private async Task StopAll()
     {
-        // Our own StopAsync closes sessions too: those are already let go.
-        if (!ReferenceEquals(_session, session))
-            return;
-        if (session.CanReconnect && State == SessionState.Streaming && SelectedReceiver is { } receiver)
-            await ReconnectAsync(receiver, why);
+        foreach (var stream in _streams.Values.ToList())
+            await stream.StopAsync("Trasmissione fermata.");
+    }
+
+    // ---- IStreamHost: what the streams share ----
+
+    AppSettings IStreamHost.Settings => _settings;
+    AudioHub IStreamHost.Audio => _audio;
+    MicHub IStreamHost.Mic => _mic;
+    public KeyboardInjector Keyboard { get; } = new();
+    SemaphoreSlim IStreamHost.DisplayLock => _displayLock;
+    IReadOnlyList<MonitorInfo> IStreamHost.Screens => MonitorChoices.Select(c => c.Value).ToList();
+    IReadOnlyList<int> IStreamHost.Heights => ResolutionChoices.Select(c => c.Value).ToList();
+    IReadOnlyList<int> IStreamHost.FpsValues => FpsChoices.Select(c => c.Value).ToList();
+    IReadOnlyList<int> IStreamHost.BitrateValues => BitrateChoices.Select(c => c.Value).ToList();
+
+    ReceiverItem? IStreamHost.FindReceiver(string id) => Receivers.FirstOrDefault(r => r.Id == id);
+
+    void IStreamHost.OnStateChanged(ReceiverStream stream)
+    {
+        if (stream.Receiver == SelectedReceiver)
+            RefreshView();
         else
-            await StopAsync(why);
+            OnPropertyChanged(nameof(TrayText));
+        OnPropertyChanged(nameof(CanRemoveSelected));
+    }
+
+    void IStreamHost.OnProfileChanged(ReceiverStream stream)
+    {
+        if (stream.Receiver == SelectedReceiver)
+            LoadProfile(stream.Profile);
+    }
+
+    void IStreamHost.OnEnded(ReceiverStream stream)
+    {
+        if (_streams.TryGetValue(stream.Receiver.Id, out var current) && current == stream)
+            _streams.Remove(stream.Receiver.Id);
+        ApplyMic();
+        RefreshView();
+        OnPropertyChanged(nameof(CanRemoveSelected));
+        if (_streams.Count == 0)
+            RefreshMonitors();
     }
 
     /// <summary>
-    /// The receiver dropped off the network, went to the background or turned its screen off: keep trying for
-    /// <see cref="ReconnectFor"/>. The virtual monitor stays, so the windows on it stay where they are.
+    /// A virtual monitor for a stream in Estendi, next to the primary screen on the side its profile says. When the
+    /// driver needs a reload (another monitor, a new mode), the other receivers in Estendi lose theirs for a moment:
+    /// their picture stops, and starts again on their monitor once it is back.
     /// </summary>
-    private async Task ReconnectAsync(ReceiverItem lost, string why)
+    async Task<MonitorInfo> IStreamHost.AttachVirtualAsync(ReceiverStream stream, DisplayMode mode, CancellationToken token)
     {
-        var name = _receiverName;
-        App.Log($"Connessione persa con {name}: {why} Riprovo per {ReconnectFor.TotalSeconds:0} s.");
-        await ReleaseStreamAsync(keepVirtualMonitor: true);
-        State = SessionState.Reconnecting;
-        HasError = false;
-        Stats = "";
-        _connecting?.Dispose();
-        _connecting = new CancellationTokenSource();
-        var token = _connecting.Token;
-        var deadline = DateTime.UtcNow + ReconnectFor;
-        var attempts = 0;
-        try
+        var others = _streams.Values.Where(s => s != stream && s.IsActive && s.VirtualDevice is not null && s.VirtualMode is not null).ToList();
+        var count = others.Count + 1;
+        var modes = others.SelectMany(s => s.OfferedModes).Concat(stream.OfferedModes).Append(mode).ToList();
+        var reloaded = false;
+        if (VirtualMonitor.NeedsReload(count, modes))
         {
-            while (DateTime.UtcNow < deadline)
-            {
-                var left = (int)Math.Ceiling((deadline - DateTime.UtcNow).TotalSeconds);
-                Status = $"{why} Riprovo a collegarmi a {name}… (ancora {left} s)";
-                // The receiver may come back with another address: the one discovery knows now.
-                var receiver = Receivers.FirstOrDefault(r => r.Id == lost.Id) ?? lost;
-                // More patience than the dots in the list: a tablet waking up answers slowly, and Windows takes about
-                // 2 s to give up on "localhost" over IPv6 before trying IPv4 (the emulator behind adb forward).
-                if (await ReceiverProbe.IsReachableAsync(receiver.Host, receiver.Port, ReconnectProbeTimeout, token))
-                {
-                    attempts++;
-                    try
-                    {
-                        await ConnectAndStreamAsync(receiver, token);
-                        State = SessionState.Streaming;
-                        App.Log($"Ricollegato a {name} al tentativo {attempts}.");
-                        return;
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
-                    {
-                        App.Log($"Nuovo collegamento a {name} non riuscito: {ex.Message}");
-                        await ReleaseStreamAsync(keepVirtualMonitor: true);
-                        if (ex is PairingCancelledException)
-                            throw;
-                    }
-                }
-                await Task.Delay(ReconnectEvery, token);
-            }
-            await StopAsync(null);
-            ShowError($"{name} non è tornato entro {ReconnectFor.TotalMinutes:0} minuti: trasmissione fermata.");
+            foreach (var other in others)
+                await other.SuspendForReloadAsync();
+            reloaded = VirtualMonitor.Prepare(count, modes);
+            App.Log($"Driver dello schermo virtuale ricaricato: {count} schermi.");
         }
-        catch (OperationCanceledException)
-        {
-            await StopAsync("Trasmissione fermata.");
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Riconnessione fallita: {ex}");
-            await StopAsync(null);
-            ShowError($"Non sono riuscito a ricollegarmi a {name}: {ex.Message}");
-        }
-    }
 
-    private string _receiverName = "";
-    private KeyboardInjector? _keyboard;
-    private TouchInjector? _touch;
-    private readonly SemaphoreSlim _reconfiguring = new(1, 1);
+        var taken = others.Select(s => s.VirtualDevice!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var target = await VirtualMonitor.AttachAsync(mode, stream.Profile.Position, taken, stream.VirtualDevice, token);
+        stream.VirtualDevice = target.DeviceName;
+        if (!reloaded)
+            return target;
 
-    private MouseInjector? _mouse;
-    private MonitorInfo? _streamTarget;
-
-    private void OnTouch(TouchMessage touch)
-    {
-        if (!AllowTouch)
-            return;
-        _touch?.Inject(touch);
-        // The last finger lifted: the tap may have put the focus in a text field.
-        if (touch.Pointers.Count > 0 && touch.Pointers.All(p => p.State == TouchStates.Up))
-            CheckTextFocus();
-    }
-
-    private void OnMouse(MouseMessage mouse)
-    {
-        if (!AllowTouch)
-            return;
-        _touch?.KeepCursor(); // the trackpad moved the cursor on purpose: a touch just before must not pull it back
-        _mouse?.Inject(mouse);
-        if (mouse.Action is MouseActions.Click or MouseActions.Up && mouse.Button is null or MouseButtons.Left)
-            CheckTextFocus();
-    }
-
-    // ---- The receiver's keyboard opens by itself when a tap lands in a text field (feature textInput) ----
-
-    // Apps move the focus a moment after the click; slow ones get a second look.
-    private static readonly int[] TextFocusChecksMs = [250, 500];
-    private int _textFocusCheck;
-    private volatile bool _textInputSent;
-
-    private void CheckTextFocus()
-    {
-        if (_session is not { } session || _streamTarget is not { } target || !session.Receiver.Supports(Features.TextInput))
-            return;
-        var check = Interlocked.Increment(ref _textFocusCheck);
-        _ = Task.Run(async () =>
+        // Back on the desktop, each where it was, with its picture.
+        foreach (var other in others)
         {
             try
             {
-                await CheckTextFocusAsync(session, target, check);
+                var inUse = _streams.Values.Where(s => s != other && s.VirtualDevice is not null)
+                    .Select(s => s.VirtualDevice!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var monitor = await VirtualMonitor.AttachAsync(other.VirtualMode!, other.Profile.Position, inUse, other.VirtualDevice, token);
+                other.VirtualDevice = monitor.DeviceName;
+                await other.ResumeAfterReloadAsync(monitor, token);
             }
-            catch (ObjectDisposedException)
+            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException or SharpGen.Runtime.SharpGenException)
             {
-                // The stream ended meanwhile.
-            }
-        });
-    }
-
-    private async Task CheckTextFocusAsync(SenderSession session, MonitorInfo target, int check)
-    {
-        foreach (var wait in TextFocusChecksMs)
-        {
-            await Task.Delay(wait);
-            if (check != Volatile.Read(ref _textFocusCheck)) // a newer tap took over
-                return;
-            if (TextFocusProbe.IsTextFieldFocused(target))
-            {
-                _textInputSent = true;
-                session.SendTextInput(true);
-                return;
+                App.Log($"Schermo virtuale di {other.Name} non ripristinato: {ex}");
+                await other.StopAsync($"Lo schermo virtuale di {other.Name} non è tornato dopo l'arrivo di {stream.Name}: {ex.Message}", error: true);
             }
         }
-        if (_textInputSent && check == Volatile.Read(ref _textFocusCheck))
+        return target;
+    }
+
+    void IStreamHost.ReleaseVirtual(ReceiverStream stream)
+    {
+        if (stream.VirtualDevice is not { } device)
+            return;
+        stream.VirtualDevice = null;
+        if (!_streams.Values.Any(s => s != stream && string.Equals(s.VirtualDevice, device, StringComparison.OrdinalIgnoreCase)))
+            VirtualMonitor.Detach(device);
+    }
+
+    void IStreamHost.DetachUnusedVirtual()
+    {
+        var inUse = _streams.Values.Where(s => s.VirtualDevice is not null)
+            .Select(s => s.VirtualDevice!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        try
         {
-            _textInputSent = false;
-            session.SendTextInput(false);
+            VirtualMonitor.DetachExcept(inUse);
+        }
+        catch (InvalidOperationException ex)
+        {
+            App.Log($"Schermo virtuale non staccato: {ex.Message}");
         }
     }
 
-    private void OnKey(KeyMessage key)
+    Task<bool> IStreamHost.EnsureVirtualDisplayDriverAsync() => EnsureVirtualDisplayDriverAsync();
+
+    // ---- Chips ----
+
+    private static void Select<T>(IEnumerable<Choice<T>> choices, Choice<T>? chosen)
     {
-        if (AllowTouch)
-            _keyboard?.Inject(key);
+        foreach (var choice in choices)
+            choice.IsSelected = ReferenceEquals(choice, chosen);
     }
+
+    private void SelectQuietly<T>(IEnumerable<Choice<T>> choices, Choice<T>? chosen)
+    {
+        _loadingProfile = true;
+        try
+        {
+            Select(choices, chosen);
+        }
+        finally
+        {
+            _loadingProfile = false;
+        }
+    }
+
+    private static T? Selected<T>(IEnumerable<Choice<T>> choices) => choices.FirstOrDefault(c => c.IsSelected) is { } c ? c.Value : default;
 
     /// <summary>Selects the resolution chip for <paramref name="height"/>, adding one if a receiver picked a height the PC does not list.</summary>
     private void SelectHeight(int height)
@@ -1051,360 +1036,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
         Select(ResolutionChoices, chip);
     }
-
-    // The receiver's screen and decoder limits, in landscape, for the resolution choices.
-    private static (int Width, int Height, int MaxWidth, int MaxHeight) ReceiverLimits(SenderSession session)
-    {
-        var display = session.Receiver.Display;
-        var width = display?.Width ?? 1920;
-        var height = display?.Height ?? 1080;
-        return (Math.Max(width, height), Math.Min(width, height),
-            session.Receiver.MaxWidth ?? Math.Max(width, height), session.Receiver.MaxHeight ?? Math.Min(width, height));
-    }
-
-    private IReadOnlyList<ResolutionChoice> ResolutionsFor(SenderSession session)
-    {
-        var (w, h, maxW, maxH) = ReceiverLimits(session);
-        if (IsExtend)
-            return Altrove.Core.Video.ResolutionPlanner.Extend(w, h, maxW, maxH);
-        var (screenWidth, screenHeight) = Selected(MonitorChoices) is { } screen ? (screen.Width, screen.Height) : (w, h);
-        return Altrove.Core.Video.ResolutionPlanner.Mirror(screenWidth, screenHeight, maxW, maxH, w, h);
-    }
-
-    /// <summary>
-    /// Starts streaming with the choices as they are now, or switches the running stream to them: the old
-    /// source goes first, then the virtual monitor is attached, resized or detached, then the new source starts.
-    /// </summary>
-    private async Task StartStreamAsync(SenderSession session, CancellationToken token)
-    {
-        var extend = IsExtend;
-        var maxHeight = Selected(ResolutionChoices);
-        var fps = Selected(FpsChoices);
-        var previous = _source;
-        _source = null;
-        if (previous is not null)
-        {
-            session.DetachSource();
-            await previous.DisposeAsync();
-        }
-
-        MonitorInfo target;
-        int width, height;
-        if (extend)
-        {
-            // A new monitor exactly the receiver's shape, streamed 1:1: no scaling, no black bars.
-            Status = $"Creo lo schermo virtuale per {_receiverName}…";
-            var (w, h, maxW, maxH) = ReceiverLimits(session);
-            var size = Altrove.Core.Video.ResolutionPlanner.ExtendSize(w, h, maxW, maxH, maxHeight);
-            _virtualAttached = true;
-            // Every size and rate this receiver can pick, so the driver already offers the next change of resolution.
-            var sizes = ResolutionChoices.Select(c => Altrove.Core.Video.ResolutionPlanner.ExtendSize(w, h, maxW, maxH, c.Value))
-                .Concat(Altrove.Core.Video.ResolutionPlanner.Extend(w, h, maxW, maxH).Select(r => (r.Width, r.Height)));
-            var alsoOffer = sizes.SelectMany(s => FpsChoices.Select(f => new DisplayMode(s.Width, s.Height, f.Value)));
-            target = await VirtualMonitor.AttachAsync(new DisplayMode(size.Width, size.Height, fps), token, alsoOffer);
-            (width, height) = (target.Width & ~1, target.Height & ~1);
-            if (_settings.ExtendScale > 0 && !DisplayScale.Set(target.DeviceName, _settings.ExtendScale))
-                App.Log($"Scala {_settings.ExtendScale}% non applicata a {target.DeviceName}.");
-        }
-        else
-        {
-            var chosen = Selected(MonitorChoices)
-                ?? throw new InvalidOperationException("Windows non vede nessuno schermo da duplicare.");
-            // Duplica never has the virtual monitor on the desktop, whoever put it there.
-            _virtualAttached = false;
-            VirtualMonitor.Detach();
-            // Monitor handles do not survive a change of the desktop layout: look the screen up again.
-            target = Monitors.List().FirstOrDefault(m => m.DeviceName.Equals(chosen.DeviceName, StringComparison.OrdinalIgnoreCase)) ?? chosen;
-            var (w, h, maxW, maxH) = ReceiverLimits(session);
-            (width, height) = Altrove.Core.Video.ResolutionPlanner.MirrorSize(target.Width, target.Height, maxW, maxH, w, h, maxHeight);
-        }
-
-        var settings = new EncoderSettings(width, height, fps, Selected(BitrateChoices) * 1000, LowLatency);
-        var source = new ScreenVideoSource(target, SoftwareEncoder);
-        _source = source;
-        string Describe() => extend
-            ? $"{_receiverName} è un nuovo schermo a destra degli altri: {width}×{height}, {fps} fps · {source.EncoderName}"
-            : $"In trasmissione su {_receiverName}: {width}×{height}, {fps} fps · {source.EncoderName}";
-        source.Failed += ex => App.Log($"Video fermato: {ex}");
-        source.Recovered += recovery =>
-        {
-            App.Log($"Video: «{recovery.Before}» non funziona, passo a «{recovery.After}». Errore: {recovery.Error}");
-            Application.Current?.Dispatcher.BeginInvoke(() =>
-            {
-                if (_source == source && State == SessionState.Streaming)
-                    Status = Describe();
-            });
-        };
-        var streamMode = extend ? StreamModes.Extend : StreamModes.Mirror;
-        if (session.IsStarted)
-            await session.SwitchSourceAsync(source, settings, streamMode, token);
-        else
-            await session.StartAsync(source, settings, streamMode, token);
-        App.Log($"Video: {width}×{height}, {fps} fps con {source.EncoderName}.");
-        _touch?.SetTarget(target);
-        // Mirror: the cursor goes on the streamed screen, the one the receiver shows. Extend: it stays on the PC's
-        // screens, and the receiver's trackpad brings it over with its first gesture.
-        _mouse?.SetTarget(target, bringCursor: !extend);
-        _streamTarget = target;
-        _applied = CurrentChoices();
-        session.SendSettings(CurrentSettings(null));
-        Status = Describe();
-    }
-
-    /// <summary>What is streaming and what the receiver may change, for its settings panel.</summary>
-    private SettingsMessage CurrentSettings(string? notice)
-    {
-        List<string> modes = [StreamModes.Mirror];
-        if (VirtualMonitor.IsDriverInstalled && !VirtualMonitor.IsRemoteSession)
-            modes.Add(StreamModes.Extend);
-
-        // The resolutions as this receiver would get them now; the one in use, never "automatic".
-        IReadOnlyList<ResolutionChoice>? resolutions = null;
-        var maxHeight = Selected(ResolutionChoices);
-        if (_session is { } session)
-        {
-            resolutions = ResolutionsFor(session);
-            var streaming = _streamTarget is { } t && IsExtend ? (t.Width & ~1, t.Height & ~1) : ((int, int)?)null;
-            var inUse = resolutions.FirstOrDefault(r => r.MaxHeight == maxHeight)
-                ?? (streaming is { } s ? resolutions.FirstOrDefault(r => (r.Width, r.Height) == s) : null)
-                ?? resolutions.FirstOrDefault(r => r.Recommended);
-            if (inUse is not null)
-                maxHeight = inUse.MaxHeight;
-        }
-
-        // The virtual monitor's Windows scale, only in Estendi.
-        int? scale = null;
-        IReadOnlyList<int> scales = [];
-        if (IsExtend && _streamTarget is { IsVirtual: true } monitor && DisplayScale.Get(monitor.DeviceName) is { } current)
-        {
-            scale = current.Current;
-            scales = current.Available;
-        }
-
-        return new SettingsMessage(
-            Selected(ModeChoices) ?? StreamModes.Mirror,
-            Selected(MonitorChoices)?.DeviceName,
-            maxHeight,
-            Selected(FpsChoices),
-            Selected(BitrateChoices) * 1000,
-            new SettingsChoices(
-                modes,
-                MonitorChoices.Select(c => new ScreenChoice(c.Value.DeviceName, c.Label)).ToList(),
-                ResolutionChoices.Select(c => c.Value).ToList(),
-                FpsChoices.Select(c => c.Value).ToList(),
-                BitrateChoices.Select(c => c.Value * 1000).ToList(),
-                resolutions,
-                scales),
-            notice,
-            scale,
-            AudioCodecFor(_session) is null ? null : _audio is not null,
-            AllowTouch,
-            UsbIpSetup.IsInstalled ? _mic is not null : null,
-            LowLatency);
-    }
-
-    /// <summary>The receiver asked for other settings: apply them to the running stream, or put the old ones back.</summary>
-    private async Task ConfigureAsync(ConfigureMessage request)
-    {
-        // A receiver may ask as soon as the first settings reach it, while sound and microphone are still starting:
-        // wait for the stream instead of dropping the request (the receiver would wait for an answer that never comes).
-        for (var i = 0; i < 100 && State is SessionState.Connecting or SessionState.Reconnecting && _session is not null; i++)
-            await Task.Delay(100);
-        await _reconfiguring.WaitAsync();
-        try
-        {
-            if (_session is not { } session || State != SessionState.Streaming)
-                return;
-            var before = (Mode: Selected(ModeChoices), Monitor: Selected(MonitorChoices), Height: Selected(ResolutionChoices),
-                Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices), LowLatency);
-
-            string? notice = null;
-            if (request.Mode is { } mode && mode != before.Mode)
-            {
-                if (mode == StreamModes.Extend && !CurrentSettings(null).Choices.Modes.Contains(StreamModes.Extend))
-                    notice = "Sul PC lo schermo virtuale non è disponibile: attivalo una volta scegliendo Estendi in Altrove sul PC.";
-                else
-                {
-                    Select(ModeChoices, ModeChoices.FirstOrDefault(c => c.Value == mode));
-                    // The other mode has other resolutions: start from the recommended one.
-                    if (request.MaxHeight is null)
-                        SelectHeight(0);
-                }
-            }
-            if (request.Screen is { } screen)
-                Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value.DeviceName == screen) ?? MonitorChoices.FirstOrDefault(c => c.IsSelected));
-            if (request.MaxHeight is { } height and >= 0)
-                SelectHeight(height);
-
-            // The scale changes the virtual monitor in place: no new stream.
-            if (request.Scale is { } percent && IsExtend && _streamTarget is { IsVirtual: true } virtualMonitor)
-            {
-                if (DisplayScale.Set(virtualMonitor.DeviceName, percent))
-                {
-                    _settings.ExtendScale = percent;
-                    _settings.Save();
-                }
-                else
-                    notice = $"Windows non ha accettato la scala {percent}%.";
-            }
-            if (request.Fps is { } fps)
-                Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == fps) ?? FpsChoices.First(c => c.IsSelected));
-            if (request.BitrateKbps is { } kbps)
-                Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value * 1000 == kbps) ?? BitrateChoices.First(c => c.IsSelected));
-
-            if (request.LowLatency is { } wantLowLatency)
-                LowLatency = wantLowLatency; // OnLowLatencyChanged saves it; the restart below applies it
-
-            var after = (Mode: Selected(ModeChoices), Monitor: Selected(MonitorChoices), Height: Selected(ResolutionChoices),
-                Fps: Selected(FpsChoices), Mbps: Selected(BitrateChoices), LowLatency);
-            // Sound on or off changes nothing else.
-            if (request.Audio is { } wantAudio)
-                SendAudio = wantAudio; // OnSendAudioChanged turns it on or off
-            if (request.Mic is { } wantMic && (UsbIpSetup.IsInstalled || !wantMic))
-                UseTabletMic = wantMic; // OnUseTabletMicChanged too
-
-            if (after == before)
-            {
-                session.SendSettings(CurrentSettings(notice));
-                return;
-            }
-            SaveChoices();
-            try
-            {
-                await StartStreamAsync(session, CancellationToken.None);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException
-                or SharpGen.Runtime.SharpGenException or System.Runtime.InteropServices.COMException)
-            {
-                // Back to what worked, and tell the receiver why.
-                Select(ModeChoices, ModeChoices.FirstOrDefault(c => c.Value == before.Mode));
-                Select(MonitorChoices, MonitorChoices.FirstOrDefault(c => c.Value == before.Monitor));
-                SelectHeight(before.Height);
-                Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == before.Fps));
-                Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == before.Mbps));
-                LowLatency = before.LowLatency;
-                SaveChoices();
-                await StartStreamAsync(session, CancellationToken.None);
-                session.SendSettings(CurrentSettings($"Non sono riuscito a cambiare: {ex.Message}"));
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Cambio impostazioni fallito: {ex}");
-            await StopAsync(null);
-            ShowError($"La trasmissione si è fermata cambiando le impostazioni: {ex.Message}");
-        }
-        finally
-        {
-            _reconfiguring.Release();
-        }
-    }
-
-    private static string Describe(Exception ex, ReceiverItem receiver) => ex switch
-    {
-        System.Net.WebSockets.WebSocketException or System.Net.Sockets.SocketException or System.Net.Http.HttpRequestException =>
-            $"{receiver.Name} non risponde su {receiver.Address}. Controlla che l'app Altrove sia aperta sul ricevitore e che siate sulla stessa rete.",
-        TimeoutException => $"{receiver.Name} non ha risposto in tempo.",
-        _ => ex.Message,
-    };
-
-    private void ShowError(string message)
-    {
-        HasError = true;
-        Status = message;
-    }
-
-    private void OnStats(SenderStats s) => Application.Current?.Dispatcher.BeginInvoke(() =>
-    {
-        var parts = new List<string> { $"{s.SentFps:0} fps", $"{s.Mbps:0.0} Mbit/s" };
-        if (s.DescribeLatency() is { } latency)
-            parts.Add(latency);
-        if (s.CeilingKbps > 0 && s.TargetKbps < s.CeilingKbps)
-            parts.Add($"qualità adattata alla rete: {s.TargetKbps / 1000.0:0.#} di {s.CeilingKbps / 1000} Mbit/s");
-        if (s.RoundTripMs is { } rtt)
-            parts.Add($"rete {rtt:0} ms");
-        if (s.ReceiverFps is { } fps)
-            parts.Add($"ricevitore {fps:0} fps");
-        if (s.DroppedFrames > 0)
-            parts.Add($"{s.DroppedFrames} scartati");
-        Stats = string.Join(" · ", parts);
-    });
-
-    private async Task StopAsync(string? why)
-    {
-        _connecting?.Cancel(); // a reconnection in progress, if any
-        if (await ReleaseStreamAsync(keepVirtualMonitor: false) is { } detachError)
-            why = detachError;
-        _connecting?.Dispose();
-        _connecting = null;
-        State = SessionState.Idle;
-        Stats = "";
-        if (why is not null)
-        {
-            HasError = false;
-            Status = why;
-        }
-    }
-
-    /// <summary>Lets go of the session and everything streaming through it. Returns why the virtual monitor stayed, if it did.</summary>
-    private async Task<string?> ReleaseStreamAsync(bool keepVirtualMonitor)
-    {
-        var session = _session;
-        var source = _source;
-        _session = null;
-        _source = null;
-        if (session is not null)
-        {
-            session.StatsUpdated -= OnStats;
-            session.TouchReceived -= OnTouch;
-            session.MouseReceived -= OnMouse;
-            session.KeyReceived -= OnKey;
-            await session.DisposeAsync();
-        }
-        _touch?.Dispose();
-        _touch = null;
-        _mouse = null;
-        _keyboard = null;
-        if (_mic is not null)
-            App.Log($"Microfono Altrove spento: ricevuti {_mic.PacketsReceived} pacchetti di voce, {_mic.SecondsDecoded:0.0} s decodificati.");
-        _mic?.Dispose();
-        _mic = null;
-        _applied = null;
-        _audio?.Dispose();
-        _audio = null;
-        _streamTarget = null;
-        if (source is not null)
-            await source.DisposeAsync();
-        // Not only the one this stream attached: the virtual monitor is there only while Estendi streams.
-        if (!keepVirtualMonitor && (_virtualAttached || VirtualMonitor.IsOnDesktop))
-        {
-            _virtualAttached = false;
-            try
-            {
-                VirtualMonitor.Detach();
-            }
-            catch (InvalidOperationException ex)
-            {
-                return $"Non sono riuscito a staccare lo schermo virtuale: {ex.Message}";
-            }
-        }
-        return null;
-    }
-
-    private void SaveChoices()
-    {
-        if (SelectedReceiver is { } receiver)
-            _settings.LastReceiverId = receiver.Id;
-        if (Selected(MonitorChoices) is { } monitor)
-            _settings.LastMonitor = monitor.DeviceName;
-        _settings.MaxHeight = Selected(ResolutionChoices);
-        _settings.Fps = Selected(FpsChoices);
-        _settings.BitrateMbps = Selected(BitrateChoices);
-        _settings.Mode = Selected(ModeChoices) ?? StreamModes.Mirror;
-        _settings.Save();
-    }
-
-    private bool _virtualAttached;
 
     /// <summary>
     /// The first time Estendi is used: explain, then install the driver through an elevated copy of
@@ -1459,7 +1090,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _browser.Dispose();
         _probing.Cancel();
-        await StopAsync(null);
+        // Each receiver gets its goodbye.
+        foreach (var stream in _streams.Values.ToList())
+            await stream.StopAsync(null);
+        _audio.Dispose();
+        _mic.Dispose();
         ApplyDownloadedUpdate();
     }
 }

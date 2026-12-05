@@ -21,7 +21,7 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 - Estendi: `VirtualDisplay/` comanda il Virtual Display Driver (`third_party/`, file firmati: non modificarli,
   sono binari in git). Il driver non scende sotto 1 monitor: il monitor non si elimina, si stacca dal desktop
   (`DisplaySettings.Detach`). `RELOAD_DRIVER` rilegge `vdd_settings.xml` al volo; la pipe accetta comandi ma non risponde.
-  Il monitor virtuale c'è solo mentre Estendi trasmette: si stacca all'avvio, in Duplica, a fine trasmissione e quando Windows
+  I monitor virtuali ci sono solo mentre Estendi trasmette: si stacca all'avvio, in Duplica, a fine trasmissione e quando Windows
   lo rimette da sé (`DisplaySettingsChanged` da fermo); mai se è l'unico schermo. Si riconosce dai percorsi di
   `QueryDisplayConfig` (`DisplayConfigApi`, monitor `MTT1337`): l'API classica non vede un virtuale che *duplica* il monitor
   vero (Win+P «Duplica»), che allora restava acceso e faceva sembrare virtuale il monitor vero (lista vuota, «Nessuno schermo»).
@@ -32,7 +32,30 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   `vdd_settings.xml` tutte le risoluzioni × fps del ricevitore (file ordinato: stesse modalità, stesso testo, nessun reload),
   se serve un reload stacca prima il virtuale, e `AttachAsync` aspetta che Windows elenchi la modalità (`DisplaySettings.HasMode`)
   e riprova l'attacco fino a 10 volte. Va verificato sul fisso.
-- Prima scelta sempre l'encoder hardware della GPU che pilota lo schermo; `ParameterSetCache` garantisce SPS/PPS davanti a ogni IDR.
+- Prima scelta sempre l'encoder hardware della GPU che pilota lo schermo; `ParameterSetCache` garantisce SPS/PPS (VPS/SPS/PPS in HEVC) davanti a ogni IDR.
+- HEVC (dalla 0.8): `H264Encoder` (il nome è rimasto) prova prima gli encoder hardware HEVC, poi H.264; ogni `EncodedFrame` porta il
+  suo codec e `SenderSession` manda un nuovo `start` se cambia (ripiego in trasmissione). Android annuncia `hevc` solo con un
+  decoder hardware (`VideoDecoder.supportedCodecs`, VPS+SPS+PPS insieme in csd-0). AMF/NVENC in HEVC vanno provati sul fisso.
+- Più ricevitori insieme (dalla 0.8): `MainViewModel` tiene un `ReceiverStream` per ricevitore (connessione, immagine, tocco,
+  trackpad, puntatore, riconnessione, `configure`); audio (`AudioHub`, una cattura per tutti), microfono (`MicHub`, del primo
+  che manda la voce) e tastiera sono condivisi. Un solo stream alla volta tocca schermi e monitor virtuali (`DisplayLock`).
+  Ogni ricevitore ha il suo `ReceiverProfile` (modalità, schermo, risoluzione, fps, bitrate, codec, posizione, scala) in
+  `settings.json` → `Profiles`, per id; i pulsanti mostrano quello del ricevitore selezionato.
+- Un monitor virtuale per ogni ricevitore in Estendi: `vdd_settings.xml` ha `count` = quanti ne servono e le modalità di tutti;
+  si ricarica il driver solo se manca un monitor o una modalità (`Core/Video/VirtualDisplayPlan`, testato), e allora gli
+  altri stream in Estendi fermano l'immagine e la riprendono sul loro monitor riattaccato (`AttachVirtualAsync`).
+  `VirtualMonitor.Detach(device)` stacca quello di un ricevitore solo, `DetachExcept` quelli che nessuno usa (Duplica).
+  Posizione rispetto allo schermo principale: `Core/Video/MonitorPlacement` (testato). Due tablet in Estendi vanno provati sul fisso.
+- Puntatore disegnato dal ricevitore (funzione `cursor`, dalla 0.8, casella «Il ricevitore disegna il puntatore»):
+  `Capture/Input/CursorTracker` legge il cursore di Windows ~200 volte al secondo, lo fa disegnare a Windows (`DrawIconEx`) alla
+  misura che ha su quel monitor (DPI del monitor / DPI di sistema) su nero e su bianco (`Core/Input/CursorPixels`, testato:
+  colore, alfa, pixel che invertono), con tutti i fotogrammi dei puntatori animati (`GetCursorFrameInfo`, non documentata).
+  Le forme hanno id per processo (stessi pixel, stesso id). WGC cattura senza puntatore; quelli che invertono (cursore di testo)
+  il tablet non li può disegnare sopra un SurfaceView, quindi tornano nell'immagine (`Core/Input/CursorRoute`,
+  `ScreenCapture.SetIncludeCursor` riavvia la sessione di cattura, se no il puntatore restava nell'ultimo fotogramma).
+  Android: `receiver/RemoteCursor.kt` (testato) e `ui/CursorOverlay.kt` sopra il video, sul tablet e sulla TV.
+  Va verificato sul fisso: che il monitor virtuale (cursore software del driver) non lo metta comunque nell'immagine, e che la
+  misura coincida (`altrove-cli cursor` salva le forme in PNG; `altrove-cli send … --cursor`).
 - Ripiego: se encoder o conversione GPU falliscono in trasmissione, `ScreenVideoSource` ricostruisce la catena senza
   il pezzo rotto (encoder hardware successivo, poi software; conversione CPU), stessa connessione, al massimo 3 volte;
   i pezzi rotti restano esclusi finché il processo vive. Conta come rotto anche un encoder che riceve fotogrammi ma

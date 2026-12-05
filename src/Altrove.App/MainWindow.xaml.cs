@@ -20,7 +20,7 @@ public partial class MainWindow : Window
         _model.UpdateRestartRequested += (_, _) => Exit();
         _model.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(MainViewModel.State) or nameof(MainViewModel.Status))
+            if (e.PropertyName is nameof(MainViewModel.State) or nameof(MainViewModel.Status) or nameof(MainViewModel.TrayText))
                 _tray.Text = _model.TrayText;
         };
         // Logging off or shutting down: really close.

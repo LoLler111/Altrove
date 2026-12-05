@@ -18,7 +18,8 @@ public static class VddControl
     public static string SettingsFile => Path.Combine(DriverInstaller.SettingsFolder, "vdd_settings.xml");
 
     /// <summary>
-    /// The settings Altrove gives the driver: one monitor, the modes listed, software cursor. The same modes in any
+    /// The settings Altrove gives the driver: <paramref name="count"/> monitors (one per receiver in Estendi), the modes
+    /// listed, software cursor. The same modes in any
     /// order give the same text, so a change between modes already listed needs no reload.
     /// </summary>
     public static string BuildSettings(int count, IEnumerable<DisplayMode> modes)
@@ -48,6 +49,33 @@ public static class VddControl
                     new XElement("logging", "false"),
                     new XElement("debuglogging", "false"))));
         return document.Declaration + Environment.NewLine + document.Root;
+    }
+
+    /// <summary>
+    /// The monitor count and modes of the settings file, if Altrove wrote it (the same text <see cref="BuildSettings"/>
+    /// gives); null for the driver's own settings, another text or no file.
+    /// </summary>
+    public static (int Count, IReadOnlyCollection<(int Width, int Height, int Refresh)> Modes)? ReadSettings()
+    {
+        try
+        {
+            if (!File.Exists(SettingsFile))
+                return null;
+            var text = File.ReadAllText(SettingsFile);
+            var root = XDocument.Parse(text).Root;
+            if (root is null || !int.TryParse(root.Element("monitors")?.Element("count")?.Value, out var count))
+                return null;
+            var modes = root.Element("resolutions")?.Elements("resolution")
+                .Select(r => new DisplayMode((int?)r.Element("width") ?? 0, (int?)r.Element("height") ?? 0, (int?)r.Element("refresh_rate") ?? 0))
+                .ToList() ?? [];
+            if (BuildSettings(count, modes) != text)
+                return null;
+            return (count, modes.Select(m => (m.Width, m.Height, m.RefreshRate)).ToHashSet());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or FormatException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Modes every virtual monitor offers, on top of the one a receiver asks for.</summary>
