@@ -9,13 +9,15 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import com.altrove.app.protocol.H264
+import com.altrove.app.protocol.Hevc
+import com.altrove.app.protocol.VideoCodecs
 import com.altrove.app.protocol.VideoPacket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.TimeUnit
 
 /**
- * Hardware H.264 decoding straight onto a Surface, tuned for latency: low-latency mode where the
+ * Hardware H.264 or HEVC decoding ([videoCodec], as the start said) straight onto a Surface, tuned for latency: low-latency mode where the
  * device has it, every decoded frame shown at once, and when frames pile up only the newest shown.
  *
  * With [lowLatency] ("Riduci la latenza al minimo") the queue is shorter, and while the decoder holds a frame the
@@ -28,6 +30,8 @@ class VideoDecoder(
     private val height: Int,
     private val fps: Int,
     private val lowLatency: Boolean = false,
+    /** [VideoCodecs.H264] or [VideoCodecs.HEVC]. */
+    private val videoCodec: String = VideoCodecs.H264,
     /** The sender's clock seen from here: with it the latency from capture on the PC is measured. */
     private val clock: ClockSync? = null,
     /** Called when the decoder needs a fresh IDR: at start and after an error. */
@@ -178,15 +182,21 @@ class VideoDecoder(
         }
     }
 
+    private val mime = mimeOf(videoCodec)
+
     private fun configure(keyframe: VideoPacket): MediaCodec? {
-        val parameterSets = H264.parameterSets(keyframe.data, keyframe.offset, keyframe.length)
-        if (parameterSets == null) {
+        // H.264: SPS in csd-0 and PPS in csd-1. HEVC: VPS, SPS and PPS together in csd-0.
+        val csd: List<ByteArray>? = if (videoCodec == VideoCodecs.HEVC) {
+            Hevc.parameterSets(keyframe.data, keyframe.offset, keyframe.length)?.let { listOf(it) }
+        } else {
+            H264.parameterSets(keyframe.data, keyframe.offset, keyframe.length)?.toList()
+        }
+        if (csd == null) {
             requestKeyframe()
             return null
         }
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(parameterSets.first))
-            setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(parameterSets.second))
+        val format = MediaFormat.createVideoFormat(mime, width, height).apply {
+            csd.forEachIndexed { i, bytes -> setByteBuffer("csd-$i", java.nio.ByteBuffer.wrap(bytes)) }
             setInteger(MediaFormat.KEY_PRIORITY, 0) // real time
             setInteger(MediaFormat.KEY_OPERATING_RATE, fps.coerceAtLeast(30))
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
@@ -197,7 +207,7 @@ class VideoDecoder(
             setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
         }
         val name = pickDecoder(format)
-        val codec = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val codec = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(mime)
         return try {
             codec.configure(format, surface, null, 0)
             // When each frame really reached the screen (after the compositor), for the latency. Callbacks on the main
@@ -205,7 +215,7 @@ class VideoDecoder(
             runCatching { codec.setOnFrameRenderedListener({ _, pts, nanos -> countLatency(pts, nanos, onScreen = true) }, null) }
             codec.start()
             inFlight = 0
-            Log.i(TAG, "Decoding ${width}x$height with ${codec.name}${if (lowLatency) " (low latency)" else ""}")
+            Log.i(TAG, "Decoding $mime ${width}x$height with ${codec.name}${if (lowLatency) " (low latency)" else ""}")
             codec
         } catch (e: Exception) {
             Log.w(TAG, "Cannot configure ${codec.name}", e)
@@ -217,12 +227,12 @@ class VideoDecoder(
     /** A hardware decoder that supports low latency if there is one, else the system's choice. */
     private fun pickDecoder(format: MediaFormat): String? {
         val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
-            !info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
+            !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
                 (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || info.isHardwareAccelerated)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             candidates.firstOrNull { info ->
-                info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                info.getCapabilitiesForType(mime)
                     .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
             }?.let { return it.name }
         }
@@ -296,18 +306,35 @@ class VideoDecoder(
         }
     }
 
-    private companion object {
-        const val TAG = "AltroveDecoder"
+    companion object {
+        private const val TAG = "AltroveDecoder"
+
+        fun mimeOf(codec: String): String = if (codec == VideoCodecs.HEVC) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+
+        /**
+         * The codecs worth announcing in the hello: H.264 always, HEVC only with a hardware decoder (a software one
+         * would not keep up with a PC screen). Before Android 10 hardware is told apart by name.
+         */
+        fun supportedCodecs(): List<String> {
+            val hevc = runCatching {
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                    !info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) } &&
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.isHardwareAccelerated
+                        else !info.name.startsWith("OMX.google.", ignoreCase = true) && !info.name.startsWith("c2.android.", ignoreCase = true)
+                }
+            }.getOrDefault(false)
+            return if (hevc) listOf(VideoCodecs.H264, VideoCodecs.HEVC) else listOf(VideoCodecs.H264)
+        }
         // About 130 ms at 60 fps, as on the sender side.
-        const val MAX_QUEUED = 8
+        private const val MAX_QUEUED = 8
         // With "Riduci la latenza al minimo": about 50 ms, as on the sender side.
-        const val LOW_LATENCY_MAX_QUEUED = 3
+        private const val LOW_LATENCY_MAX_QUEUED = 3
         // Longest wait on the decoder's output before looking at the network queue again: a frame that arrives
         // meanwhile waits at most this long, a decoded one not at all.
-        const val OUTPUT_WAIT_US = 2_000L
+        private const val OUTPUT_WAIT_US = 2_000L
         // Longest wait for a free decoder input before the frame counts as lost.
-        const val INPUT_WAIT_MS = 150L
+        private const val INPUT_WAIT_MS = 150L
         /** Queue marker: frames were thrown away here. */
-        val GAP = VideoPacket(0, 0, ByteArray(0), 0, 0)
+        private val GAP = VideoPacket(0, 0, ByteArray(0), 0, 0)
     }
 }

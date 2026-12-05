@@ -211,7 +211,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
             name = deviceName(),
             app = BuildConfig.VERSION_NAME,
             display = shownDisplay,
-            codecs = listOf("h264"),
+            codecs = videoCodecs,
             maxWidth = maxStreamSize().first,
             maxHeight = maxStreamSize().second,
             features = listOfNotNull(Features.TEXT_INPUT, Features.PAIRING.takeIf { _requirePin.value }),
@@ -423,7 +423,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
         val surface = surface ?: return
         val stream = stream ?: return
         decoder?.release()
-        decoder = VideoDecoder(surface, stream.width, stream.height, stream.fps, lowLatency = stream.lowLatency == true, clock = clock) {
+        decoder = VideoDecoder(surface, stream.width, stream.height, stream.fps, lowLatency = stream.lowLatency == true, videoCodec = stream.codec, clock = clock) {
             server?.send(Keyframe)
         }.also { it.start() }
     }
@@ -550,6 +550,7 @@ class ReceiverController(private val context: Context) : ReceiverServer.Listener
     private val receivedBytes = java.util.concurrent.atomic.AtomicLong()
     private var player: AudioPlayer? = null
     private val audioCodecs by lazy { AudioPlayer.supportedCodecs() }
+    private val videoCodecs by lazy { VideoDecoder.supportedCodecs() }
 
     override fun onAudio(connection: WebSocket, data: ByteArray, offset: Int, length: Int) {
         synchronized(lock) { player }?.submit(data, offset, length)

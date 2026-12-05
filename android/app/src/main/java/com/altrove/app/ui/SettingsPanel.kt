@@ -41,7 +41,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.altrove.app.protocol.Configure
 import com.altrove.app.protocol.Features
+import com.altrove.app.protocol.MonitorPositions
 import com.altrove.app.protocol.StreamModes
+import com.altrove.app.protocol.VideoCodecs
 import com.altrove.app.receiver.InputMode
 import com.altrove.app.receiver.ReceiverController
 import com.altrove.app.receiver.ReceiverState
@@ -126,6 +128,12 @@ fun SettingsPanel(
             if (StreamModes.EXTEND !in current.choices.modes) {
                 Note("Estendi si attiva la prima volta da Altrove sul PC.")
             }
+            val positions = current.choices.positions.orEmpty()
+            if (current.mode == StreamModes.EXTEND && positions.size > 1) {
+                Section("POSIZIONE DI QUESTO SCHERMO")
+                Chips(positions, current.position, enabled, ::positionLabel) { receiver.configure(Configure(position = it)) }
+                Note("Dove sta questo schermo rispetto a quelli del PC: il mouse ci passa da quel lato.")
+            }
             if (current.mode == StreamModes.MIRROR && current.choices.screens.size > 1) {
                 Section("SCHERMO DA DUPLICARE")
                 Chips(current.choices.screens.map { it.id }, current.screen, enabled, { id -> current.choices.screens.first { it.id == id }.name }) {
@@ -158,6 +166,12 @@ fun SettingsPanel(
                 receiver.configure(Configure(bitrateKbps = it))
             }
             Note("Se l'immagine scatta lontano dal router, prova 30 fps o una qualità più bassa.")
+            val codecs = current.choices.codecs.orEmpty()
+            if (codecs.size > 1) {
+                Section("FORMATO VIDEO")
+                Chips(codecs, current.codec, enabled, ::codecLabel) { receiver.configure(Configure(codec = it)) }
+                Note("HEVC dà un'immagine più nitida a parità di qualità scelta, o regge meglio un Wi-Fi debole. H.264 va bene ovunque.")
+            }
             current.lowLatency?.let { on ->
                 Section("RIDUCI LA LATENZA AL MINIMO")
                 Chips(listOf(true, false), on, enabled, { if (it) "Acceso" else "Spento" }) {
@@ -290,6 +304,18 @@ private fun <T> Chips(values: List<T>, selected: T?, enabled: Boolean, label: (T
             )
         }
     }
+}
+
+private fun codecLabel(codec: String) = when (codec) {
+    VideoCodecs.HEVC -> "HEVC (H.265)"
+    else -> "H.264"
+}
+
+private fun positionLabel(position: String) = when (position) {
+    MonitorPositions.LEFT -> "A sinistra"
+    MonitorPositions.ABOVE -> "Sopra"
+    MonitorPositions.BELOW -> "Sotto"
+    else -> "A destra"
 }
 
 private fun modeLabel(mode: String) = when (mode) {

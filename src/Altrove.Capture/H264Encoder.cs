@@ -13,9 +13,11 @@ namespace Altrove.Capture;
 public sealed record EncoderCandidate(string Name, bool IsHardware, string? VendorId);
 
 /// <summary>
-/// H.264 through a Media Foundation encoder: the GPU's hardware encoder (AMD AMF, NVIDIA NVENC,
-/// Intel Quick Sync) fed with GPU textures, or Microsoft's software encoder fed from memory.
+/// H.264, or HEVC where asked and available, through a Media Foundation encoder: the GPU's hardware encoder (AMD AMF,
+/// NVIDIA NVENC, Intel Quick Sync) fed with GPU textures, or Microsoft's software encoder fed from memory.
 /// Tuned for screen streaming: low-latency mode, CBR, no B-frames, frames encoded one at a time.
+/// HEVC uses the same codec settings (ICodecAPI's rate, GOP and latency keys are common to both); a PC without an HEVC
+/// encoder that takes them gets H.264, and the frames say so (<see cref="EncodedFrame.Codec"/>).
 /// </summary>
 public sealed class H264Encoder : IDisposable
 {
@@ -23,6 +25,7 @@ public sealed class H264Encoder : IDisposable
     private static readonly Guid MediaTypeVideo = new("73646976-0000-0010-8000-00AA00389B71");
     private static readonly Guid FormatNv12 = new("3231564E-0000-0010-8000-00AA00389B71");
     private static readonly Guid FormatH264 = new("34363248-0000-0010-8000-00AA00389B71");
+    private static readonly Guid FormatHevc = new("43564548-0000-0010-8000-00AA00389B71");
 
     private static readonly Guid MtMajorType = new("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
     private static readonly Guid MtSubtype = new("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
@@ -51,6 +54,7 @@ public sealed class H264Encoder : IDisposable
 
     private const uint EnumSync = 0x01, EnumHardware = 0x04, EnumSortAndFilter = 0x40;
     private const int ProfileMain = 77;
+    private const int ProfileHevcMain = 1; // eAVEncH265VProfile_Main_420_8
     private const int InterlaceProgressive = 2;
     private const int RateControlCbr = 0;
     private const int RateControlPeakConstrainedVbr = 1;
@@ -71,7 +75,7 @@ public sealed class H264Encoder : IDisposable
     private readonly IMFMediaEventGenerator? _events;
     private readonly IMFDXGIDeviceManager? _manager;
     private readonly IntPtr _codecApi;
-    private readonly ParameterSetCache _parameterSets = new();
+    private readonly ParameterSetCache _parameterSets;
     private readonly object _slotLock = new();
     private readonly SemaphoreSlim _frameReady = new(0, 1);
     private Thread? _thread;
@@ -113,10 +117,12 @@ public sealed class H264Encoder : IDisposable
         }
     }
 
-    private H264Encoder(GraphicsDevice device, EncoderSettings settings, IMFActivate activate, bool hardware, string name)
+    private H264Encoder(GraphicsDevice device, EncoderSettings settings, IMFActivate activate, bool hardware, string name, string codec)
     {
         _device = device;
         _settings = settings;
+        Codec = codec;
+        _parameterSets = new ParameterSetCache(codec);
         BitrateKbps = settings.BitrateKbps;
         _activate = activate;
         IsHardware = hardware;
@@ -163,6 +169,9 @@ public sealed class H264Encoder : IDisposable
 
     public string Name { get; }
     public bool IsHardware { get; }
+
+    /// <summary><see cref="Altrove.Core.Protocol.VideoCodecs.H264"/> or <see cref="Altrove.Core.Protocol.VideoCodecs.Hevc"/>.</summary>
+    public string Codec { get; }
 
     /// <summary>"VBR" (peak-constrained), "CBR", or "" when the encoder exposes no rate settings.</summary>
     public string RateControl { get; private set; } = "";
@@ -218,39 +227,65 @@ public sealed class H264Encoder : IDisposable
     public event Action<EncodedFrame>? FrameEncoded;
     public event Action<Exception>? Failed;
 
-    /// <summary>The H.264 encoders on this PC, hardware first.</summary>
-    public static IReadOnlyList<EncoderCandidate> List()
+    /// <summary>The encoders of <paramref name="codec"/> on this PC (H.264 by default), hardware first.</summary>
+    public static IReadOnlyList<EncoderCandidate> List(string codec = Altrove.Core.Protocol.VideoCodecs.H264)
     {
         EnsureStarted();
         var result = new List<EncoderCandidate>();
-        foreach (var (activate, hardware) in Enumerate(null))
+        foreach (var (activate, hardware) in Enumerate(null, codec))
         {
             using (activate)
-                result.Add(new EncoderCandidate(NameOf(activate, hardware), hardware, GetString(activate, HardwareVendorId)));
+                result.Add(new EncoderCandidate(NameOf(activate, hardware, codec), hardware, GetString(activate, HardwareVendorId)));
         }
         // The AMD driver registers its encoder twice; one line is enough.
         return result.Distinct().ToList();
     }
 
     /// <summary>
+    /// True when the PC has a hardware HEVC encoder, the only kind worth streaming with (Windows' own software HEVC
+    /// encoder, where there is one, is too slow for this). Asked once: the answer does not change while Altrove runs.
+    /// </summary>
+    public static bool HasHardwareHevc => LazyHasHevc.Value;
+
+    private static readonly Lazy<bool> LazyHasHevc = new(() =>
+    {
+        try
+        {
+            return List(Altrove.Core.Protocol.VideoCodecs.Hevc).Any(c => c.IsHardware);
+        }
+        catch (Exception ex) when (ex is SharpGenException or COMException)
+        {
+            return false;
+        }
+    });
+
+    /// <summary>
     /// The best encoder that accepts these settings: the hardware one of the capturing GPU if it can take
     /// GPU frames, else any other that works, else software. Encoders named in <paramref name="skip"/>
     /// (they broke while streaming) are left out. Throws when none can be set up.
     /// </summary>
+    /// <remarks>
+    /// With <see cref="EncoderSettings.Codec"/> HEVC the hardware HEVC encoders come first (only hardware: see
+    /// <see cref="HasHardwareHevc"/>); when none of them works, the H.264 ones as usual.
+    /// </remarks>
     public static H264Encoder Create(GraphicsDevice device, EncoderSettings settings, bool texturesAvailable, bool preferSoftware = false,
         IReadOnlySet<string>? skip = null)
     {
         EnsureStarted();
         var vendor = $"VEN_{device.VendorId:X4}";
         var errors = new List<string>();
-        var candidates = Enumerate(vendor)
-            .Where(c => !c.Hardware || (texturesAvailable && !preferSoftware && !device.IsSoftware))
-            .ToList();
+        var hardwareAllowed = texturesAvailable && !preferSoftware && !device.IsSoftware;
+        var candidates = new List<(IMFActivate Activate, bool Hardware, string Codec)>();
+        if (settings.Codec == Altrove.Core.Protocol.VideoCodecs.Hevc && hardwareAllowed)
+            candidates.AddRange(Enumerate(vendor, Altrove.Core.Protocol.VideoCodecs.Hevc).Where(c => c.Hardware)
+                .Select(c => (c.Activate, c.Hardware, Altrove.Core.Protocol.VideoCodecs.Hevc)));
+        candidates.AddRange(Enumerate(vendor, Altrove.Core.Protocol.VideoCodecs.H264).Where(c => !c.Hardware || hardwareAllowed)
+            .Select(c => (c.Activate, c.Hardware, Altrove.Core.Protocol.VideoCodecs.H264)));
         try
         {
-            foreach (var (activate, hardware) in candidates)
+            foreach (var (activate, hardware, codec) in candidates)
             {
-                var name = NameOf(activate, hardware);
+                var name = NameOf(activate, hardware, codec);
                 if (skip?.Contains(name) == true)
                 {
                     errors.Add($"{name}: già fallito durante la trasmissione");
@@ -258,7 +293,7 @@ public sealed class H264Encoder : IDisposable
                 }
                 try
                 {
-                    var encoder = new H264Encoder(device, settings, activate, hardware, name);
+                    var encoder = new H264Encoder(device, settings, activate, hardware, name, codec);
                     candidates.RemoveAll(c => ReferenceEquals(c.Activate, activate));
                     return encoder;
                 }
@@ -270,16 +305,16 @@ public sealed class H264Encoder : IDisposable
         }
         finally
         {
-            foreach (var (activate, _) in candidates)
+            foreach (var (activate, _, _) in candidates)
                 activate.Dispose();
         }
-        throw new InvalidOperationException("Nessun encoder H.264 utilizzabile. " + string.Join(" | ", errors));
+        throw new InvalidOperationException("Nessun encoder video utilizzabile. " + string.Join(" | ", errors));
     }
 
-    private static List<(IMFActivate Activate, bool Hardware)> Enumerate(string? preferredVendor)
+    private static List<(IMFActivate Activate, bool Hardware)> Enumerate(string? preferredVendor, string codec = Altrove.Core.Protocol.VideoCodecs.H264)
     {
         var input = new RegisterTypeInfo { GuidMajorType = MediaTypeVideo, GuidSubtype = FormatNv12 };
-        var output = new RegisterTypeInfo { GuidMajorType = MediaTypeVideo, GuidSubtype = FormatH264 };
+        var output = new RegisterTypeInfo { GuidMajorType = MediaTypeVideo, GuidSubtype = codec == Altrove.Core.Protocol.VideoCodecs.Hevc ? FormatHevc : FormatH264 };
         var hardware = Find(VideoEncoderCategory, EnumHardware | EnumSortAndFilter, input, output);
         // The capturing GPU's own encoder first, so frames never leave the card.
         hardware = hardware
@@ -317,8 +352,8 @@ public sealed class H264Encoder : IDisposable
         }
     }
 
-    private static string NameOf(IMFActivate activate, bool hardware) =>
-        (GetString(activate, FriendlyName) ?? "H.264") + (hardware ? " (hardware)" : " (software)");
+    private static string NameOf(IMFActivate activate, bool hardware, string codec) =>
+        (GetString(activate, FriendlyName) ?? (codec == Altrove.Core.Protocol.VideoCodecs.Hevc ? "HEVC" : "H.264")) + (hardware ? " (hardware)" : " (software)");
 
     private static string? GetString(IMFAttributes attributes, Guid key)
     {
@@ -397,14 +432,15 @@ public sealed class H264Encoder : IDisposable
 
         using (var output = MediaFactory.MFCreateMediaType())
         {
+            var hevc = Codec == Altrove.Core.Protocol.VideoCodecs.Hevc;
             output.Set(MtMajorType, MediaTypeVideo);
-            output.Set(MtSubtype, FormatH264);
+            output.Set(MtSubtype, hevc ? FormatHevc : FormatH264);
             output.Set(MtAvgBitrate, (uint)_settings.BitrateKbps * 1000);
             output.Set(MtFrameSize, MediaFactory.PackSize(width, height));
             output.Set(MtFrameRate, MediaFactory.PackRatio(_settings.Fps, 1));
             output.Set(MtPixelAspectRatio, MediaFactory.PackRatio(1, 1));
             output.Set(MtInterlaceMode, (uint)InterlaceProgressive);
-            output.Set(MtMpeg2Profile, (uint)ProfileMain);
+            output.Set(MtMpeg2Profile, (uint)(hevc ? ProfileHevcMain : ProfileMain));
             _transform.SetOutputType(0, output, 0);
         }
 
@@ -759,8 +795,8 @@ public sealed class H264Encoder : IDisposable
             return;
         Volatile.Write(ref _framesWithoutOutput, 0);
         var unit = _parameterSets.Complete(data);
-        var keyframe = H264.Describe(unit).HasIdr;
-        FrameEncoded?.Invoke(new EncodedFrame(unit, sample.SampleTime / 10, keyframe));
+        var keyframe = VideoBitstream.Describe(Codec, unit).HasIdr;
+        FrameEncoded?.Invoke(new EncodedFrame(unit, sample.SampleTime / 10, keyframe, Codec));
     }
 
     public void Dispose()

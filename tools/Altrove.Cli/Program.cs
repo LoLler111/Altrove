@@ -20,6 +20,7 @@ using Altrove.Core.Streaming;
 //          --simulate-stall N    (the same, but they go silent instead of failing)
 //          send: --pin 123456 (the PIN the receiver shows the first time)  --adaptive (bitrate follows the network)
 //          record|send: --low-latency ("Riduci la latenza al minimo": fastest preset, short queues)
+//          record|send: --hevc (H.265 where the GPU encodes it; record then saves .h265 and skips the decode check)
 
 SetProcessDpiAwarenessContext(-4); // per-monitor v2: real pixel sizes
 Console.OutputEncoding = Encoding.UTF8;
@@ -281,6 +282,9 @@ static int List()
     Console.WriteLine("Encoder H.264:");
     foreach (var encoder in H264Encoder.List())
         Console.WriteLine($"  {encoder.Name} {encoder.VendorId}");
+    Console.WriteLine("Encoder HEVC:");
+    foreach (var encoder in H264Encoder.List(VideoCodecs.Hevc))
+        Console.WriteLine($"  {encoder.Name} {encoder.VendorId}");
     return 0;
 }
 
@@ -322,7 +326,7 @@ static async Task<int> Record(Options options, MonitorInfo? chosen = null)
     var (width, height) = Altrove.Core.Video.StreamSizing.Fit(monitor.Width, monitor.Height, options.Height * 16 / 9, options.Height);
     if (chosen is not null)
         (width, height) = (monitor.Width & ~1, monitor.Height & ~1);
-    var settings = new EncoderSettings(width, height, options.Fps, options.Kbps, options.LowLatency);
+    var settings = new EncoderSettings(width, height, options.Fps, options.Kbps, options.LowLatency, options.Codec);
     Console.WriteLine($"Registro {monitor.DisplayName} → {width}×{height} @ {options.Fps} fps, {options.Kbps} kbps, {options.Seconds} s");
 
     var frames = new List<EncodedFrame>();
@@ -360,17 +364,25 @@ static async Task<int> Record(Options options, MonitorInfo? chosen = null)
     Console.WriteLine($"Primo fotogramma dopo {firstAt} ms; fotogrammi: {copy.Length}, IDR: {copy.Count(f => f.IsKeyframe)}, " +
         $"dimensione: {copy.Sum(f => f.Data.Length) / 1024} KiB");
     var total = copy.Sum(f => (long)f.Data.Length);
-    var filler = copy.Sum(f => (long)Altrove.Core.Video.H264.FillerBytes(f.Data));
+    var codec = copy.FirstOrDefault().Codec ?? VideoCodecs.H264;
+    var filler = copy.Sum(f => (long)Altrove.Core.Video.VideoBitstream.FillerBytes(f.Codec, f.Data));
     Console.WriteLine($"Bitrate medio {total * 8.0 / options.Seconds / 1e6:0.0} Mbit/s; riempitivo {filler / 1024} KiB ({(total > 0 ? filler * 100.0 / total : 0):0}%)");
     if (copy.Length == 0)
         return 1;
 
-    await using (var file = File.Create(options.Out))
+    var output = codec == VideoCodecs.Hevc ? Path.ChangeExtension(options.Out, ".h265") : options.Out;
+    await using (var file = File.Create(output))
     {
         foreach (var frame in copy)
             file.Write(frame.Data.Span);
     }
-    Console.WriteLine($"Salvato in {Path.GetFullPath(options.Out)}");
+    Console.WriteLine($"Salvato in {Path.GetFullPath(output)} ({(codec == VideoCodecs.Hevc ? "HEVC" : "H.264")})");
+    if (codec == VideoCodecs.Hevc)
+    {
+        // The decoder check is H.264 only; the file opens in VLC or ffplay.
+        Console.WriteLine($"Fotogrammi chiave con VPS/SPS/PPS: {copy.Count(f => Altrove.Core.Video.Hevc.Describe(f.Data) == (true, true))}/{copy.Count(f => f.IsKeyframe)}");
+        return copy.Any(f => f.IsKeyframe) ? 0 : 1;
+    }
 
     var snapshot = Path.ChangeExtension(Path.GetFullPath(options.Out), ".bmp");
     var verify = H264Verifier.Decode(copy.Select(f => f.Data.ToArray()), snapshot);
@@ -520,7 +532,10 @@ static async Task<int> Send(Options options)
     session.KeyReceived += key => Console.WriteLine($"  tasto: {key.ToJson()}");
     Console.WriteLine($"Collegato a {session.Receiver.Name} (schermo {session.Receiver.Display?.Width}×{session.Receiver.Display?.Height})");
     var (width, height) = session.PlanSize(monitor.Width, monitor.Height, options.Height);
-    var settings = new EncoderSettings(width, height, options.Fps, options.Kbps, options.LowLatency);
+    var codec = options.Codec == VideoCodecs.Hevc && session.Receiver.Codecs?.Contains(VideoCodecs.Hevc) == true ? VideoCodecs.Hevc : VideoCodecs.H264;
+    if (codec != options.Codec)
+        Console.WriteLine($"{session.Receiver.Name} non decodifica HEVC: trasmetto in H.264.");
+    var settings = new EncoderSettings(width, height, options.Fps, options.Kbps, options.LowLatency, codec);
     var closed = new TaskCompletionSource<string>();
     session.Closed += why => closed.TrySetResult(why);
     session.StatsUpdated += s => Console.WriteLine(
@@ -638,7 +653,8 @@ static string MachineId() => Convert.ToHexString(System.Security.Cryptography.SH
 static extern bool SetProcessDpiAwarenessContext(nint value);
 
 internal sealed record Options(int Seconds, int Fps, int Height, int Kbps, bool Software, int Monitor, string Out, int Port, string? Positional,
-    string? Display = null, int SimulateFailures = 0, bool SimulateStall = false, string? Pin = null, bool Adaptive = false, bool LowLatency = false)
+    string? Display = null, int SimulateFailures = 0, bool SimulateStall = false, string? Pin = null, bool Adaptive = false, bool LowLatency = false,
+    string Codec = VideoCodecs.H264)
 {
     public static Options Parse(string[] args)
     {
@@ -647,6 +663,7 @@ internal sealed record Options(int Seconds, int Fps, int Height, int Kbps, bool 
         var software = false;
         var adaptive = false;
         var lowLatency = false;
+        var codec = VideoCodecs.H264;
         var output = "altrove-test.h264";
         string? positional = null, display = null, pin = null;
         for (var i = 0; i < args.Length; i++)
@@ -668,10 +685,11 @@ internal sealed record Options(int Seconds, int Fps, int Height, int Kbps, bool 
                 case "--pin": pin = Next(); break;
                 case "--adaptive": adaptive = true; break;
                 case "--low-latency": lowLatency = true; break;
+                case "--hevc": codec = VideoCodecs.Hevc; break;
                 default: positional = args[i]; break;
             }
         }
-        return new Options(seconds, fps, height, kbps, software, monitor, output, port, positional, display, simulate, stall, pin, adaptive, lowLatency);
+        return new Options(seconds, fps, height, kbps, software, monitor, output, port, positional, display, simulate, stall, pin, adaptive, lowLatency, codec);
     }
 }
 
