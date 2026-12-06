@@ -128,8 +128,8 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   va ancora verificato su un dispositivo vero (`adb shell dumpsys display`, cercare `FLAG_PRESENTATION`).
 
 ## Rilasci e aggiornamenti
-- Sito di presentazione: `docs/index.html` (una pagina sola, senza file esterni oltre ai font Google), servito da GitHub Pages
-  da main → `/docs` (`docs/.nojekyll`: niente Jekyll) su https://loller111.github.io/Altrove/. I link di download puntano a
+- Sito di presentazione: `docs/index.html` (una pagina sola, senza file esterni oltre ai font Google), pubblicato su GitHub Pages
+  da `.github/workflows/pages.yml` (a ogni push su main che tocca `docs/`; in Settings → Pages la sorgente è «GitHub Actions») su https://loller111.github.io/Altrove/. I link di download puntano a
   `releases/latest/download/…`, quindi non vanno toccati a ogni versione; le funzioni nuove vanno aggiunte nell'elenco `feats`.
 - Repository pubblico `LoLler111/Altrove`; un tag `vX.Y.Z` uguale a `version.txt` fa partire `.github/workflows/release.yml`
   (`publish.ps1` + `vpk upload github`, APK aggiunto prima di togliere la bozza). Schema copiato da SoundBoardKing.
