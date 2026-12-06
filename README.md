@@ -2,6 +2,8 @@
 
 *Il tuo schermo, altrove.*
 
+Sito: https://loller111.github.io/Altrove/
+
 Altrove proietta lo schermo del PC Windows su tablet, telefoni, TV e chiavette TV della rete di casa.
 Il PC cattura lo schermo, lo comprime in H.264 (o HEVC) con l'encoder della scheda video e lo manda sulla rete
 locale a un'app ricevitore. Non serve Miracast e funziona anche con un PC collegato via cavo.
