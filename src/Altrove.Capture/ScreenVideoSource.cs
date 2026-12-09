@@ -25,7 +25,8 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
     private static readonly ConcurrentDictionary<string, byte> BrokenGpuConverters = new();
     private const int MaxRecoveries = 3;
 
-    private readonly MonitorInfo _monitor;
+    // Looked up again by its name before each capture: Windows gives screens new handles when the desktop changes.
+    private MonitorInfo _monitor;
     private readonly bool _preferSoftware;
     private volatile bool _includeCursor;
     private readonly object _lock = new();
@@ -100,6 +101,7 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
     {
         try
         {
+            _monitor = Resolve(_monitor);
             var device = GraphicsDevice.CreateFor(_monitor);
             _device = device;
             var converter = Nv12Converters.Create(device, settings.Width, settings.Height, allowGpu: !BrokenGpuConverters.ContainsKey(device.AdapterName));
@@ -117,15 +119,65 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
             _scheduler = scheduler;
             _wakeTimer = new Timer(OnWake, scheduler, Timeout.Infinite, Timeout.Infinite);
             _stallFrames = Math.Max(30, settings.Fps * 2);
-            _capture = new ScreenCapture(device, _monitor, _includeCursor);
-            _capture.SetMinimumInterval(FramePacer.CaptureInterval(settings.Fps));
-            _capture.FrameArrived += OnFrame;
-            _capture.Start();
+            StartCapture(device, settings);
         }
         catch
         {
             TearDown();
             throw;
+        }
+    }
+
+    /// <summary>The screen as Windows lists it now (handle, position, size), found by its name; as it was if it is gone.</summary>
+    private static MonitorInfo Resolve(MonitorInfo monitor) =>
+        Monitors.List().FirstOrDefault(m => m.DeviceName.Equals(monitor.DeviceName, StringComparison.OrdinalIgnoreCase)) ?? monitor;
+
+    /// <summary>Caller holds <see cref="_lock"/>.</summary>
+    private void StartCapture(GraphicsDevice device, EncoderSettings settings)
+    {
+        var capture = new ScreenCapture(device, _monitor, _includeCursor);
+        _capture = capture;
+        capture.SetMinimumInterval(FramePacer.CaptureInterval(settings.Fps));
+        capture.FrameArrived += OnFrame;
+        capture.Closed += () => _ = Task.Run(() => RestartCapture(capture, onlyIfMoved: false));
+        capture.Start();
+    }
+
+    /// <summary>
+    /// The desktop changed (another receiver's virtual monitor came or went, a resolution changed): if Windows gave
+    /// the screen a new handle, the capture starts again on it. Encoder and connection stay; the receiver gets a keyframe.
+    /// </summary>
+    public void RefreshCapture()
+    {
+        var capture = _capture;
+        if (capture is not null)
+            _ = Task.Run(() => RestartCapture(capture, onlyIfMoved: true));
+    }
+
+    private void RestartCapture(ScreenCapture stale, bool onlyIfMoved)
+    {
+        try
+        {
+            lock (_lock)
+            {
+                // Torn down, rebuilt, or already restarted meanwhile.
+                if (_disposed || !ReferenceEquals(_capture, stale) || _device is not { } device || _settings is not { } settings)
+                    return;
+                var monitor = Resolve(_monitor);
+                if (onlyIfMoved && monitor.Handle == _monitor.Handle)
+                    return;
+                _monitor = monitor;
+                _capture = null;
+                stale.FrameArrived -= OnFrame;
+                stale.Dispose();
+                StartCapture(device, settings);
+            }
+            RequestKeyframe();
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or SharpGen.Runtime.SharpGenException)
+        {
+            if (!_disposed)
+                Failed?.Invoke(new InvalidOperationException($"Non riesco più a catturare lo schermo {_monitor.DeviceName}: {ex.Message}", ex));
         }
     }
 

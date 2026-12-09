@@ -202,9 +202,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             // While streaming the list stays as it is: Estendi's own monitors come and go, and a change of
-            // screen goes through the choices like any other.
+            // screen goes through the choices like any other. But Windows gives the screens new handles: every
+            // stream picks its screen up again (a second receiver arriving or leaving froze the first one's picture).
             if (_streams.Count > 0)
+            {
+                foreach (var stream in _streams.Values.ToList())
+                    stream.OnDesktopChanged();
                 return;
+            }
             // The virtual monitor is there only while Estendi streams. Windows can put it back by itself, e.g.
             // when a monitor wakes up and it restores the layout it remembers with all screens extended.
             DetachStrayVirtualMonitor();
@@ -941,39 +946,61 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         var others = _streams.Values.Where(s => s != stream && s.IsActive && s.VirtualDevice is not null && s.VirtualMode is not null).ToList();
         var count = others.Count + 1;
         var modes = others.SelectMany(s => s.OfferedModes).Concat(stream.OfferedModes).Append(mode).ToList();
-        var reloaded = false;
-        if (VirtualMonitor.NeedsReload(count, modes))
+        var suspended = false;
+        var attached = false;
+        try
         {
-            foreach (var other in others)
-                await other.SuspendForReloadAsync();
-            reloaded = VirtualMonitor.Prepare(count, modes);
-            App.Log($"Driver dello schermo virtuale ricaricato: {count} schermi.");
-        }
+            if (VirtualMonitor.NeedsReload(count, modes))
+            {
+                suspended = true;
+                foreach (var other in others)
+                    await other.SuspendForReloadAsync();
+                VirtualMonitor.Prepare(count, modes);
+                App.Log($"Driver dello schermo virtuale ricaricato: {count} schermi.");
+            }
 
-        var taken = others.Select(s => s.VirtualDevice!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var target = await VirtualMonitor.AttachAsync(mode, stream.Profile.Position, taken, stream.VirtualDevice, token);
-        stream.VirtualDevice = target.DeviceName;
-        if (!reloaded)
+            var taken = others.Select(s => s.VirtualDevice!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var target = await VirtualMonitor.AttachAsync(mode, stream.Profile.Position, taken, stream.VirtualDevice, token);
+            stream.VirtualDevice = target.DeviceName;
+            attached = true;
             return target;
+        }
+        finally
+        {
+            // Back on the desktop, each where it was, with its picture: also when the newcomer's monitor did not come
+            // (otherwise the receivers already streaming stayed frozen), and with a token of their own, since the
+            // newcomer's connection may be the one being cancelled.
+            if (suspended)
+            {
+                await RestoreAfterReloadAsync(stream, others);
+                // The monitor the reload made for the newcomer must not stay on the desktop without a stream.
+                if (!attached)
+                    ((IStreamHost)this).DetachUnusedVirtual();
+            }
+        }
+    }
 
-        // Back on the desktop, each where it was, with its picture.
+    private async Task RestoreAfterReloadAsync(ReceiverStream newcomer, IReadOnlyList<ReceiverStream> others)
+    {
         foreach (var other in others)
         {
+            if (!other.IsActive || other.VirtualMode is not { } mode)
+                continue;
             try
             {
                 var inUse = _streams.Values.Where(s => s != other && s.VirtualDevice is not null)
                     .Select(s => s.VirtualDevice!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var monitor = await VirtualMonitor.AttachAsync(other.VirtualMode!, other.Profile.Position, inUse, other.VirtualDevice, token);
+                var monitor = await VirtualMonitor.AttachAsync(mode, other.Profile.Position, inUse, other.VirtualDevice, CancellationToken.None);
                 other.VirtualDevice = monitor.DeviceName;
-                await other.ResumeAfterReloadAsync(monitor, token);
+                await other.ResumeAfterReloadAsync(monitor, CancellationToken.None);
             }
-            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException or SharpGen.Runtime.SharpGenException)
+            catch (Exception ex)
             {
+                // Whatever went wrong with this one, the next receivers still get their monitor back.
                 App.Log($"Schermo virtuale di {other.Name} non ripristinato: {ex}");
-                await other.StopAsync($"Lo schermo virtuale di {other.Name} non è tornato dopo l'arrivo di {stream.Name}: {ex.Message}", error: true);
+                await other.StopAsync($"Lo schermo virtuale di {other.Name} non è tornato dopo l'arrivo di {newcomer.Name}: {ex.Message}", error: true);
             }
         }
-        return target;
     }
 
     void IStreamHost.ReleaseVirtual(ReceiverStream stream)

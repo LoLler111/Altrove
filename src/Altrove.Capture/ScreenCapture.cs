@@ -40,6 +40,7 @@ public sealed class ScreenCapture : IDisposable
         {
             Marshal.Release(itemPointer);
         }
+        _item.Closed += OnItemClosed;
         _size = _item.Size;
         _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device.WinRtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, _size);
         _pool.FrameArrived += OnFrameArrived;
@@ -79,6 +80,22 @@ public sealed class ScreenCapture : IDisposable
 
     /// <summary>Raised on a capture thread with the new image; the texture must not be kept after returning.</summary>
     public event Action<ID3D11Texture2D, TimeSpan>? FrameArrived;
+
+    /// <summary>
+    /// Raised when Windows stops the capture by itself: the monitor went away, or the desktop layout changed and its
+    /// handle is no longer valid (another receiver's virtual monitor came or went). No frames come any more.
+    /// </summary>
+    public event Action? Closed;
+
+    private void OnItemClosed(GraphicsCaptureItem sender, object args)
+    {
+        lock (_lock)
+        {
+            if (_disposed)
+                return;
+        }
+        Closed?.Invoke();
+    }
 
     /// <summary>Raised when the monitor's resolution changes; frames keep coming at the new size.</summary>
     public event Action<int, int>? SizeChanged;
@@ -164,6 +181,7 @@ public sealed class ScreenCapture : IDisposable
                 return;
             _disposed = true;
         }
+        _item.Closed -= OnItemClosed;
         _pool.FrameArrived -= OnFrameArrived;
         _session.Dispose();
         _pool.Dispose();

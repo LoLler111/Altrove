@@ -159,6 +159,7 @@ internal sealed class ReceiverStream
         }
         catch (Exception ex)
         {
+            App.Log($"Trasmissione a {_name} non avviata: {ex}");
             await StopAsync(Describe(ex, Receiver), error: true);
         }
     }
@@ -435,6 +436,62 @@ internal sealed class ReceiverStream
         await previous.DisposeAsync();
     }
 
+    /// <summary>
+    /// The desktop changed (a virtual monitor of another receiver came or went, a resolution changed): the screen
+    /// this stream shows may have a new handle and, in Estendi, another position. Capture, touch, trackpad and pointer follow it.
+    /// </summary>
+    public void OnDesktopChanged()
+    {
+        if (_source is not { } source || Target is not { } target || _ended)
+            return;
+        source.RefreshCapture();
+        var fresh = Monitors.List().FirstOrDefault(m => m.DeviceName.Equals(target.DeviceName, StringComparison.OrdinalIgnoreCase));
+        if (fresh is null || fresh == target)
+            return;
+        Target = fresh;
+        if (fresh.Left != target.Left || fresh.Top != target.Top || fresh.Width != target.Width || fresh.Height != target.Height)
+        {
+            _touch?.SetTarget(fresh);
+            _mouse?.SetTarget(fresh, bringCursor: false);
+        }
+        _cursor?.SetMonitor(fresh);
+    }
+
+    private DateTime _lastPictureRestart = DateTime.MinValue;
+
+    /// <summary>
+    /// The picture stopped and nothing inside the source could fix it: start it again once, with the screens as they
+    /// are now. If it stops again soon after, the stream ends and says why, instead of staying frozen.
+    /// </summary>
+    private async Task RestartPictureAsync(ScreenVideoSource failed, Exception error)
+    {
+        if (_ended || _source != failed || Session is not { } session || State != SessionState.Streaming)
+            return;
+        if (DateTime.UtcNow - _lastPictureRestart < TimeSpan.FromSeconds(30))
+        {
+            await StopAsync($"L'immagine per {_name} si è fermata: {error.Message}", error: true);
+            return;
+        }
+        _lastPictureRestart = DateTime.UtcNow;
+        await _reconfiguring.WaitAsync();
+        try
+        {
+            if (_ended || _source != failed || Session != session)
+                return;
+            App.Log($"Riavvio l'immagine per {_name}.");
+            await StartPictureAsync(session, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"Immagine per {_name} non riavviata: {ex}");
+            await StopAsync($"L'immagine per {_name} si è fermata: {ex.Message}", error: true);
+        }
+        finally
+        {
+            _reconfiguring.Release();
+        }
+    }
+
     /// <summary>The driver is about to re-create every virtual monitor: the picture of this one stops meanwhile.</summary>
     public async Task SuspendForReloadAsync()
     {
@@ -454,6 +511,9 @@ internal sealed class ReceiverStream
 
     private async Task StartVideoAsync(SenderSession session, MonitorInfo target, int width, int height, CancellationToken token)
     {
+        // Attaching or detaching another receiver's virtual monitor gives every screen a new handle: the one this
+        // target was found with may already be stale (Windows then refuses the capture with "Parametro non corretto").
+        target = Monitors.List().FirstOrDefault(m => m.DeviceName.Equals(target.DeviceName, StringComparison.OrdinalIgnoreCase)) ?? target;
         var profile = Profile;
         // HEVC where the receiver decodes it; the encoder falls back to H.264 by itself if the GPU has none.
         var codec = profile.Codec == VideoCodecs.Hevc && session.Receiver.Codecs?.Contains(VideoCodecs.Hevc) == true
@@ -463,7 +523,11 @@ internal sealed class ReceiverStream
         var source = new ScreenVideoSource(target, _host.SoftwareEncoder, includeCursor: !drawsCursor);
         _source = source;
         var extend = profile.IsExtend;
-        source.Failed += ex => App.Log($"Video per {_name} fermato: {ex}");
+        source.Failed += ex =>
+        {
+            App.Log($"Video per {_name} fermato: {ex}");
+            OnUi(() => _ = RestartPictureAsync(source, ex));
+        };
         source.Recovered += recovery =>
         {
             App.Log($"Video: «{recovery.Before}» non funziona, passo a «{recovery.After}». Errore: {recovery.Error}");

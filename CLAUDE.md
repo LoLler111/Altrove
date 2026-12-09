@@ -46,6 +46,13 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   altri stream in Estendi fermano l'immagine e la riprendono sul loro monitor riattaccato (`AttachVirtualAsync`).
   `VirtualMonitor.Detach(device)` stacca quello di un ricevitore solo, `DetachExcept` quelli che nessuno usa (Duplica).
   Posizione rispetto allo schermo principale: `Core/Video/MonitorPlacement` (testato). Due tablet in Estendi vanno provati sul fisso.
+  Ogni volta che un monitor virtuale si attacca o si stacca Windows dà agli schermi handle nuovi: il secondo ricevitore
+  in Estendi falliva con «Parametro non corretto» (cattura WGC chiesta con l'handle di prima del riattacco del primo) e,
+  staccando il suo monitor, fermava l'immagine del primo. Ora `ScreenVideoSource` cerca lo schermo per nome a ogni
+  costruzione, ricrea la sola cattura se WGC la chiude (`ScreenCapture.Closed`) o se l'handle è cambiato
+  (`RefreshCapture`, da `DisplaySettingsChanged` durante la trasmissione → `ReceiverStream.OnDesktopChanged`), e
+  `AttachVirtualAsync` rimette sempre gli altri stream dopo un reload, anche se il nuovo non si attacca. Un video che
+  si ferma del tutto (`Failed`) riparte una volta (`RestartPictureAsync`), poi la trasmissione si chiude con il motivo.
 - Puntatore disegnato dal ricevitore (funzione `cursor`, dalla 0.8, casella «Il ricevitore disegna il puntatore»):
   `Capture/Input/CursorTracker` legge il cursore di Windows ~200 volte al secondo, lo fa disegnare a Windows (`DrawIconEx`) alla
   misura che ha su quel monitor (DPI del monitor / DPI di sistema) su nero e su bianco (`Core/Input/CursorPixels`, testato:
