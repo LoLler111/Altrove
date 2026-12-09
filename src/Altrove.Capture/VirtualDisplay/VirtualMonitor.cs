@@ -195,6 +195,22 @@ public static class VirtualMonitor
     }
 
     /// <summary>
+    /// Back to the driver's minimum, one monitor, once no stream needs them: the others made for more receivers go
+    /// away for good instead of staying detached (the driver cannot go below one; the one left stays off the desktop).
+    /// Only when Altrove wrote the settings. Reloads the driver: call it while nothing streams. True if it reloaded.
+    /// </summary>
+    public static bool ShrinkToOne()
+    {
+        if (VddControl.ReadSettings() is not { Count: > 1 } settings)
+            return false;
+        if (IsOnDesktop)
+            Detach();
+        VddControl.WriteSettings(1, settings.Modes.Select(m => new DisplayMode(m.Width, m.Height, m.Refresh)));
+        VddControl.Reload();
+        return true;
+    }
+
+    /// <summary>
     /// Puts a virtual monitor on the desktop at <paramref name="mode"/>, next to the primary screen on the side
     /// <paramref name="position"/> names (<see cref="MonitorPlacement"/>), and returns it as a capturable monitor.
     /// <paramref name="taken"/> are the virtual monitors other receivers stream to; <paramref name="prefer"/> the one

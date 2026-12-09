@@ -103,6 +103,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         // A virtual monitor left on the desktop by a crash: take it off before anything else, unless it is the
         // only screen Windows has (no monitor plugged in or turned on): that one stays, to be duplicated.
         DetachStrayVirtualMonitor();
+        // And the driver back to one monitor, if Altrove last closed with more (two receivers in Estendi).
+        _ = ShrinkVirtualMonitorsAsync();
 
         RefreshMonitors();
         // Altrove lives on in the notification area: screens plugged in, unplugged or turned on later must show up.
@@ -222,6 +224,38 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
             DetachStrayVirtualMonitor();
             RefreshMonitors();
         });
+
+    /// <summary>
+    /// Once nothing streams, the virtual monitors made for more receivers go away for good: the driver goes back to
+    /// one (its minimum), which stays off the desktop. Holds <see cref="_displayLock"/>, so a stream starting meanwhile
+    /// waits for the reload and then makes the monitors it needs.
+    /// </summary>
+    private async Task ShrinkVirtualMonitorsAsync()
+    {
+        if (_disposing || !VirtualMonitor.IsDriverInstalled)
+            return;
+        await _displayLock.WaitAsync();
+        try
+        {
+            if (_streams.Count > 0 || _disposing)
+                return;
+            if (!await Task.Run(VirtualMonitor.ShrinkToOne))
+                return;
+            App.Log("Driver dello schermo virtuale riportato a 1 schermo.");
+            // Windows may put the re-created monitor on the desktop: off it goes once it shows up.
+            await Task.Delay(1500);
+            if (_streams.Count == 0)
+                DetachStrayVirtualMonitor();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.IO.IOException or UnauthorizedAccessException)
+        {
+            App.Log($"Driver dello schermo virtuale non riportato a 1 schermo: {ex.Message}");
+        }
+        finally
+        {
+            _displayLock.Release();
+        }
+    }
 
     private static void DetachStrayVirtualMonitor()
     {
@@ -957,7 +991,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         RefreshView();
         OnPropertyChanged(nameof(CanRemoveSelected));
         if (_streams.Count == 0)
+        {
             RefreshMonitors();
+            _ = ShrinkVirtualMonitorsAsync();
+        }
     }
 
     /// <summary>
@@ -1136,8 +1173,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         return true;
     }
 
+    // Exiting: no driver reload on the way out (the next start does it).
+    private bool _disposing;
+
     public async ValueTask DisposeAsync()
     {
+        _disposing = true;
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _browser.Dispose();
         _probing.Cancel();

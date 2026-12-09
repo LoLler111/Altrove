@@ -45,6 +45,10 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   si ricarica il driver solo se manca un monitor o una modalità (`Core/Video/VirtualDisplayPlan`, testato), e allora gli
   altri stream in Estendi fermano l'immagine e la riprendono sul loro monitor riattaccato (`AttachVirtualAsync`).
   `VirtualMonitor.Detach(device)` stacca quello di un ricevitore solo, `DetachExcept` quelli che nessuno usa (Duplica).
+  Finita l'ultima trasmissione (e all'avvio di Altrove) `MainViewModel.ShrinkVirtualMonitorsAsync` riporta il driver a
+  1 monitor (`VirtualMonitor.ShrinkToOne`, reload con `DisplayLock` preso, poi stacca quello ricreato): i monitor in più
+  spariscono davvero invece di restare staccati. Costo: con due ricevitori in Estendi il reload all'arrivo del secondo
+  avviene a ogni sessione. All'uscita no (`_disposing`): lo fa l'avvio dopo.
   Posizione rispetto allo schermo principale: `Core/Video/MonitorPlacement` (testato). Due tablet in Estendi vanno provati sul fisso.
   Ogni volta che un monitor virtuale si attacca o si stacca Windows dà agli schermi handle nuovi: il secondo ricevitore
   in Estendi falliva con «Parametro non corretto» (cattura WGC chiesta con l'handle di prima del riattacco del primo) e,
