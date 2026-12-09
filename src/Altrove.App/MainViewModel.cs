@@ -65,8 +65,14 @@ public sealed partial class Choice<T> : ObservableObject
 {
     public required string Label { get; init; }
     public required T Value { get; init; }
-    public bool IsAvailable { get; init; } = true;
-    public string? Hint { get; init; }
+
+    /// <summary>False for a choice the selected receiver cannot have now (e.g. 120 fps on a 60 Hz screen).</summary>
+    [ObservableProperty]
+    private bool _isAvailable = true;
+
+    /// <summary>The tooltip: what the choice does, or why it is not available.</summary>
+    [ObservableProperty]
+    private string? _hint;
 
     [ObservableProperty]
     private bool _isSelected;
@@ -110,7 +116,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         foreach (var (label, value) in new[] { ("Automatica", 0), ("2160p", 2160), ("1440p", 1440), ("1080p", 1080), ("720p", 720) })
             ResolutionChoices.Add(new Choice<int> { Label = label, Value = value });
 
-        foreach (var fps in new[] { 60, 30 })
+        // Each receiver gets up to what its screen and the PC's screen show: see ReceiverStream.FpsLimits.
+        foreach (var fps in new[] { 30, 60, 90, 120 })
             FpsChoices.Add(new Choice<int> { Label = $"{fps} fps", Value = fps });
 
         foreach (var mbps in new[] { 6, 12, 20, 30 })
@@ -282,7 +289,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
             else if (Selected(MonitorChoices) is null)
                 Select(MonitorChoices, MonitorChoices.FirstOrDefault());
             SelectHeight(profile.MaxHeight);
-            Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == profile.Fps) ?? FpsChoices[0]);
+            Select(FpsChoices, FpsChoices.FirstOrDefault(c => c.Value == profile.Fps) ?? FpsChoices.First(c => c.Value == 60));
             Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == profile.BitrateMbps) ?? BitrateChoices[1]);
             Select(CodecChoices, CodecChoices.FirstOrDefault(c => c.Value == profile.Codec && c.IsAvailable) ?? CodecChoices[0]);
             Select(PositionChoices, PositionChoices.FirstOrDefault(c => c.Value == profile.Position) ?? PositionChoices[0]);
@@ -353,9 +360,26 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         Status = own ? item!.Status : _generalStatus;
         HasError = own ? item!.HasError : _generalError;
         Stats = item?.Stats ?? "";
+        RefreshFpsChoices(item);
         OnPropertyChanged(nameof(TrayText));
         OnPropertyChanged(nameof(CanStopAll));
         StopAllCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>
+    /// The frame rates the selected receiver can have, known once it streams (its screen's refresh rate comes with
+    /// the connection); before that every chip is available, and the stream takes the highest it can up to the one chosen.
+    /// </summary>
+    private void RefreshFpsChoices(ReceiverItem? item)
+    {
+        (IReadOnlyList<int> Allowed, string? Why)? limits = item is not null && _streams.TryGetValue(item.Id, out var stream) ? stream.FpsLimits() : null;
+        foreach (var chip in FpsChoices)
+        {
+            chip.IsAvailable = limits?.Allowed.Contains(chip.Value) ?? true;
+            chip.Hint = chip.IsAvailable
+                ? chip.Value > 60 ? "Più fluido, se lo schermo del ricevitore e quello del PC arrivano a questa frequenza." : null
+                : limits?.Why;
+        }
     }
 
     /// <summary>A message about the selected receiver (or about Altrove, with none selected).</summary>
@@ -588,7 +612,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
     /// <summary>Estendi chosen: the screen row does not apply, a new monitor of the receiver's size is made.</summary>
     public bool IsExtend => Selected(ModeChoices) == StreamModes.Extend;
     public bool CanRemoveSelected => SelectedReceiver?.IsManual == true && !SelectedReceiver.IsActive;
-    public string ChoicesTitle => SelectedReceiver is { } receiver ? $"PER {receiver.Name.ToUpperInvariant()}" : "MODALITÀ";
+    public string ChoicesTitle => SelectedReceiver is { } receiver ? $"PER {receiver.Name.ToUpperInvariant()}" : "PER IL RICEVITORE SCELTO";
     public string StartStopLabel => State switch
     {
         SessionState.Idle => "Trasmetti",

@@ -113,13 +113,17 @@ fun SettingsPanel(
             }
         }
 
+        // What applies to this device only (the PC remembers it for this device), then what the PC shares with every
+        // receiver streaming: changed here, it changes for the others too.
         val current = settings
+        val enabled = !applying
+        Group("QUESTO DISPOSITIVO")
         if (Features.CONFIGURE !in features) {
             Note("Per cambiare le impostazioni da qui aggiorna Altrove sul PC.")
         } else if (current == null) {
             Note("In attesa delle impostazioni del PC…")
         } else {
-            val enabled = !applying
+            Note("Valgono solo per questo dispositivo: il PC le ricorda per la prossima volta.")
             if (applying) Note("Applico le modifiche sul PC…", AltroveColors.Accent)
             current.notice?.let { Note(it, AltroveColors.Danger) }
 
@@ -161,39 +165,20 @@ fun SettingsPanel(
             }
             Section("FLUIDITÀ")
             Chips(current.choices.fps, current.fps, enabled, { "$it fps" }) { receiver.configure(Configure(fps = it)) }
+            val topFps = current.choices.fps.maxOrNull() ?: 0
+            if (topFps < 120) {
+                Note("Più di $topFps fps solo se questo schermo e quello del PC (in Estendi il suo schermo principale) arrivano a quella frequenza.")
+            }
             Section("QUALITÀ")
             Chips(current.choices.bitratesKbps, current.bitrateKbps, enabled, { "${it / 1000} Mbit/s" }) {
                 receiver.configure(Configure(bitrateKbps = it))
             }
-            Note("Se l'immagine scatta lontano dal router, prova 30 fps o una qualità più bassa.")
+            Note("Se l'immagine scatta lontano dal router, prova meno fps o una qualità più bassa.")
             val codecs = current.choices.codecs.orEmpty()
             if (codecs.size > 1) {
                 Section("FORMATO VIDEO")
                 Chips(codecs, current.codec, enabled, ::codecLabel) { receiver.configure(Configure(codec = it)) }
                 Note("HEVC dà un'immagine più nitida a parità di qualità scelta, o regge meglio un Wi-Fi debole. H.264 va bene ovunque.")
-            }
-            current.lowLatency?.let { on ->
-                Section("RIDUCI LA LATENZA AL MINIMO")
-                Chips(listOf(true, false), on, enabled, { if (it) "Acceso" else "Spento" }) {
-                    receiver.configure(Configure(lowLatency = it))
-                }
-                Note("Risposta più pronta, come con il cavo: Wi-Fi sempre sveglio, code brevi, encoder più veloce. " +
-                    "L'immagine può essere un po' meno nitida e, se la rete fatica, salta qualche fotogramma.")
-            }
-            if (Features.MIC in features) {
-                Section("MICROFONO DEL TABLET")
-                val mic = current.mic
-                if (mic != null) {
-                    Chips(listOf(true, false), mic, enabled, { if (it) "Acceso" else "Spento" }) { receiver.configure(Configure(mic = it)) }
-                    Note("Sul PC diventa «Microfono Altrove»: sceglilo come microfono in Teams, Discord, Zoom.")
-                } else {
-                    Note("Si attiva una volta da Altrove sul PC: «Usa il microfono del ricevitore».")
-                }
-            }
-            current.audio?.let { on ->
-                Section("AUDIO DEL PC")
-                Chips(listOf(true, false), on, enabled, { if (it) "Acceso" else "Spento" }) { receiver.configure(Configure(audio = it)) }
-                Note("Si sente qui quello che suona il PC. Il volume è quello di questo dispositivo.")
             }
         }
 
@@ -227,6 +212,37 @@ fun SettingsPanel(
             Note("Scrive nella finestra attiva del PC. La barra sopra la tastiera ha Esc, Tab, Ctrl, Alt, Win e le frecce.")
             Note("Quando tocchi un campo di testo sul PC:", AltroveColors.Text)
             Chips(listOf(true, false), autoKeyboard, true, { if (it) "Apri la tastiera" else "Non fare niente" }, receiver::setAutoKeyboard)
+        }
+
+        if (current != null && Features.CONFIGURE in features &&
+            (current.lowLatency != null || current.audio != null || Features.MIC in features)
+        ) {
+            Group("PER TUTTI I DISPOSITIVI")
+            Note("Valgono per tutti i dispositivi collegati a ${state.senderName}: se le cambi qui, cambiano anche per gli altri.")
+            current.lowLatency?.let { on ->
+                Section("RIDUCI LA LATENZA AL MINIMO")
+                Chips(listOf(true, false), on, enabled, { if (it) "Acceso" else "Spento" }) {
+                    receiver.configure(Configure(lowLatency = it))
+                }
+                Note("Risposta più pronta, come con il cavo: Wi-Fi sempre sveglio, code brevi, encoder più veloce. " +
+                    "L'immagine può essere un po' meno nitida e, se la rete fatica, salta qualche fotogramma. " +
+                    "Cambiarlo fa ripartire le trasmissioni di tutti.")
+            }
+            current.audio?.let { on ->
+                Section("AUDIO DEL PC")
+                Chips(listOf(true, false), on, enabled, { if (it) "Acceso" else "Spento" }) { receiver.configure(Configure(audio = it)) }
+                Note("Si sente qui quello che suona il PC. Il volume è quello di questo dispositivo.")
+            }
+            if (Features.MIC in features) {
+                Section("MICROFONO")
+                val mic = current.mic
+                if (mic != null) {
+                    Chips(listOf(true, false), mic, enabled, { if (it) "Acceso" else "Spento" }) { receiver.configure(Configure(mic = it)) }
+                    Note("Sul PC diventa «Microfono Altrove»: sceglilo come microfono in Teams, Discord, Zoom. Con più dispositivi si sente il primo che parla.")
+                } else {
+                    Note("Si attiva una volta da Altrove sul PC: «Usa il microfono del ricevitore».")
+                }
+            }
         }
 
         Section("VERSIONE")
@@ -274,6 +290,12 @@ private fun <T> Dropdown(values: List<T>, selected: T?, enabled: Boolean, label:
             }
         }
     }
+}
+
+/** The title of a group of sections: this device's settings, or those shared by every device. */
+@Composable
+private fun Group(title: String) {
+    Text(title, color = AltroveColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp))
 }
 
 @Composable

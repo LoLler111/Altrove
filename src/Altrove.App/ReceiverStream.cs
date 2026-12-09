@@ -370,8 +370,56 @@ internal sealed class ReceiverStream
 
     private bool DrawsCursor(SenderSession session) => _host.ReceiverDrawsCursor && session.Receiver.Supports(Features.Cursor);
 
+    // The frame rate the running stream should have: a change of the chosen one that does not change it restarts nothing.
     private (ReceiverProfile, bool, bool, bool) Wanted(SenderSession session) =>
-        (Profile with { Scale = 0 }, _host.SoftwareEncoder, _host.LowLatency, DrawsCursor(session));
+        (Profile with { Scale = 0, Fps = StreamFps() }, _host.SoftwareEncoder, _host.LowLatency, DrawsCursor(session));
+
+    // ---- Frame rate: up to what the receiver's screen and the screen streamed show ----
+
+    /// <summary>
+    /// The frame rates this receiver can get now, and why the others cannot: no more than its screen's refresh rate
+    /// (the receiver says it when it connects) nor than the screen streamed, the duplicated one or, in Estendi, the
+    /// virtual monitor at the primary screen's rate. The lowest is always there. All of them before the connection.
+    /// </summary>
+    public (IReadOnlyList<int> Allowed, string? Why) FpsLimits()
+    {
+        var values = _host.FpsValues;
+        if (Session is not { } session || values.Count == 0)
+            return (values, null);
+        var receiverHz = session.Receiver.Display?.RefreshRate is { } r && r > 1 ? r : 60.0;
+        var sourceHz = SourceRefreshRate();
+        // A little slack: 59.94 Hz screens, and Windows reporting 143 for 144 Hz.
+        static bool Fits(int fps, double hz) => fps <= hz * 1.05;
+        var lowest = values.Min();
+        var allowed = values.Where(f => f == lowest || (Fits(f, receiverHz) && Fits(f, sourceHz))).ToList();
+        if (allowed.Count == values.Count)
+            return (allowed, null);
+        var why = receiverHz <= sourceHz
+            ? $"Lo schermo di {_name} arriva a {receiverHz:0} Hz."
+            : Profile.IsExtend
+                ? $"Lo schermo principale del PC va a {sourceHz} Hz e quello virtuale ha la stessa frequenza."
+                : $"Lo schermo duplicato va a {sourceHz} Hz.";
+        return (allowed, why);
+    }
+
+    /// <summary>The refresh rate of the screen streamed: the duplicated one, or the virtual monitor in Estendi.</summary>
+    private int SourceRefreshRate()
+    {
+        var hz = Profile.IsExtend
+            ? VirtualMonitor.MatchingRefreshRate()
+            : ScreenToDuplicate() is { } screen ? DisplaySettings.Current(screen.DeviceName)?.Refresh ?? 60 : 60;
+        return hz >= 30 ? hz : 60; // 0 or 1 is "the hardware's default"
+    }
+
+    /// <summary>The frame rate streamed: the one chosen, or the highest below it this receiver can have.</summary>
+    private int StreamFps()
+    {
+        var allowed = FpsLimits().Allowed;
+        return allowed.Count == 0 ? Profile.Fps : allowed.Where(f => f <= Profile.Fps).DefaultIfEmpty(allowed.Min()).Max();
+    }
+
+    // What the running picture streams at, for the status line.
+    private int _streamFps;
 
     /// <summary>
     /// Starts the picture with the profile as it is now, or switches the running one to it: the old source goes first,
@@ -522,7 +570,9 @@ internal sealed class ReceiverStream
         var codec = profile.Codec == VideoCodecs.Hevc && session.Receiver.Codecs?.Contains(VideoCodecs.Hevc) == true
             ? VideoCodecs.Hevc : VideoCodecs.H264;
         var drawsCursor = DrawsCursor(session);
-        var settings = new EncoderSettings(width, height, profile.Fps, profile.BitrateMbps * 1000, _host.LowLatency, codec);
+        var fps = StreamFps();
+        _streamFps = fps;
+        var settings = new EncoderSettings(width, height, fps, profile.BitrateMbps * 1000, _host.LowLatency, codec);
         var source = new ScreenVideoSource(target, _host.SoftwareEncoder, includeCursor: !drawsCursor);
         _source = source;
         var extend = profile.IsExtend;
@@ -547,7 +597,7 @@ internal sealed class ReceiverStream
             await session.SwitchSourceAsync(source, settings, streamMode, token, cursorScale);
         else
             await session.StartAsync(source, settings, streamMode, token, cursorScale);
-        App.Log($"Video per {_name}: {width}×{height}, {profile.Fps} fps, {session.Codec ?? codec} con {source.EncoderName}.");
+        App.Log($"Video per {_name}: {width}×{height}, {fps} fps{(fps != profile.Fps ? $" (scelti {profile.Fps})" : "")}, {session.Codec ?? codec} con {source.EncoderName}.");
         _touch?.SetTarget(target);
         // Mirror: the cursor goes on the streamed screen, the one the receiver shows. Extend: it stays on the PC's
         // screens, and the receiver's trackpad brings it over with its first gesture.
@@ -564,8 +614,8 @@ internal sealed class ReceiverStream
     {
         var format = Session?.Codec == VideoCodecs.Hevc ? "HEVC" : "H.264";
         return Profile.IsExtend
-            ? $"{_name} è un nuovo schermo {MonitorPlacement.Describe(Profile.Position)}: {width}×{height}, {Profile.Fps} fps, {format} · {source.EncoderName}"
-            : $"In trasmissione su {_name}: {width}×{height}, {Profile.Fps} fps, {format} · {source.EncoderName}";
+            ? $"{_name} è un nuovo schermo {MonitorPlacement.Describe(Profile.Position)}: {width}×{height}, {_streamFps} fps, {format} · {source.EncoderName}"
+            : $"In trasmissione su {_name}: {width}×{height}, {_streamFps} fps, {format} · {source.EncoderName}";
     }
 
     // ---- The pointer, drawn by the receiver ----
@@ -787,13 +837,13 @@ internal sealed class ReceiverStream
             Profile.Mode,
             ScreenToDuplicate()?.DeviceName,
             maxHeight,
-            Profile.Fps,
+            StreamFps(),
             Profile.BitrateMbps * 1000,
             new SettingsChoices(
                 modes,
                 _host.Screens.Select(m => new ScreenChoice(m.DeviceName, m.DisplayName)).ToList(),
                 _host.Heights,
-                _host.FpsValues,
+                FpsLimits().Allowed,
                 _host.BitrateValues.Select(v => v * 1000).ToList(),
                 resolutions,
                 scales,

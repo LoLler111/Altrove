@@ -65,7 +65,9 @@ Il ricevitore risponde con il suo `hello`, che dice anche cosa sa mostrare:
   "display": { "width": 1920, "height": 1200, "refreshRate": 60 },
   "codecs": ["h264"], "maxWidth": 1920, "maxHeight": 1080, "audioCodecs": ["opus", "pcm"] }
 ```
-- `display`: risoluzione dello schermo del ricevitore, in pixel reali.
+- `display`: risoluzione dello schermo del ricevitore, in pixel reali; `refreshRate` (dalla 0.8.2) è la frequenza più alta
+  a cui lo schermo può andare a quella risoluzione, non quella del momento (i telefoni a frequenza variabile da fermi dicono 60).
+  Il trasmettitore non offre fps oltre questa frequenza.
 - `maxWidth` / `maxHeight`: il flusso più grande che il decoder regge (in orizzontale).
 - `codecs`: i formati video che il ricevitore sa decodificare: `h264` sempre, `hevc` (H.265, dalla 0.8) se ha un decoder
   hardware per HEVC.
@@ -214,6 +216,9 @@ qualcosa cambia.
 - `touch` (dalla 0.4): `false` se sul PC tocco e trackpad sono spenti (i messaggi `touch` e `mouse` vengono ignorati).
 - `lowLatency` (dalla 0.7): se «Riduci la latenza al minimo» è acceso. Assente nei trasmettitori che non ce l'hanno:
   il ricevitore mostra l'interruttore solo se c'è.
+- `choices.fps` (dalla 0.8.2 fra 30, 60, 90 e 120): solo quelli che il ricevitore può avere adesso, cioè non oltre il
+  `refreshRate` del suo schermo né oltre la frequenza dello schermo trasmesso (in `extend` lo schermo virtuale, che ha la
+  frequenza dello schermo principale del PC); il più basso c'è sempre. `fps` è quello trasmesso davvero.
 - `scale` e `choices.scales` (dalla 0.3, funzione `scale`): la scala di Windows dello schermo virtuale in
   percentuale. Solo in `extend`; in `mirror` `scales` è vuoto e `scale` manca.
 - `codec` e `choices.codecs` (dalla 0.8): il formato video in uso e quelli fra cui il ricevitore può scegliere (`hevc` solo

@@ -11,7 +11,7 @@
         <!-- A row of pills bound to Choice<T> items. -->
         <DataTemplate x:Key="ChipTemplate">
             <RadioButton Style="{StaticResource Chip}" Content="{Binding Label}" IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                         IsEnabled="{Binding IsAvailable}"
+                         IsEnabled="{Binding IsAvailable}" ToolTip="{Binding Hint}" ToolTipService.ShowOnDisabled="True"
                          GroupName="{Binding RelativeSource={RelativeSource AncestorType=ItemsControl}, Path=Tag}" />
         </DataTemplate>
         <ItemsPanelTemplate x:Key="WrapPanel">
@@ -135,14 +135,14 @@
             </DockPanel>
         </Border>
 
-        <!-- What and how -->
-        <ScrollViewer Grid.Row="1" Grid.Column="2" VerticalScrollBarVisibility="Auto" IsEnabled="{Binding CanChangeChoices}">
+        <!-- What and how: the selected receiver's own choices, then those shared by all -->
+        <ScrollViewer Grid.Row="1" Grid.Column="2" VerticalScrollBarVisibility="Auto">
             <StackPanel>
-                <Border Style="{StaticResource Card}">
+                <Border Style="{StaticResource Card}" IsEnabled="{Binding CanChangeChoices}">
                     <StackPanel>
                         <TextBlock Style="{StaticResource SectionTitle}" Text="{Binding ChoicesTitle}" />
                         <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,-4,0,8"
-                                   Text="Ogni ricevitore ha le sue scelte e Altrove se le ricorda. Puoi trasmettere a più ricevitori insieme: selezionane un altro e premi Trasmetti." />
+                                   Text="Valgono solo per questo ricevitore e Altrove se le ricorda. Puoi trasmettere a più ricevitori insieme: selezionane un altro e premi Trasmetti. Si cambiano anche dal pannello del ricevitore." />
                         <ItemsControl ItemsSource="{Binding ModeChoices}" Tag="mode"
                                       ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
                         <StackPanel>
@@ -166,59 +166,55 @@
                             <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,4,0,0"
                                        Text="Il ricevitore diventa un nuovo monitor accanto allo schermo principale, della stessa misura del suo schermo: trascinaci le finestre. Sparisce quando fermi la trasmissione." />
                         </StackPanel>
-                        <CheckBox IsChecked="{Binding AllowTouch}" Margin="0,12,0,0"
-                                  ToolTip="Dal pannello del ricevitore si sceglie tra tocco (si clicca dove si tocca) e trackpad (il dito muove il puntatore); la tastiera del ricevitore scrive nella finestra attiva del PC.">
-                            <TextBlock Text="Usa il PC dal ricevitore (tocco, trackpad e tastiera)" />
-                        </CheckBox>
-                        <CheckBox IsChecked="{Binding ReceiverDrawsCursor}" Margin="0,8,0,0"
-                                  ToolTip="Il ricevitore disegna il puntatore del PC, identico a quello di Windows (anche personalizzato, ingrandito o animato): si muove subito, senza aspettare il video. Il cursore di testo resta nell'immagine.">
-                            <TextBlock Text="Il ricevitore disegna il puntatore (più reattivo)" />
-                        </CheckBox>
-                        <CheckBox IsChecked="{Binding SendAudio}" Margin="0,8,0,0"
-                                  ToolTip="Quello che il PC sta suonando arriva anche al ricevitore. Si accende e si spegne anche dal pannello del ricevitore.">
-                            <TextBlock Text="Manda l'audio del PC al ricevitore" />
-                        </CheckBox>
-                        <CheckBox IsChecked="{Binding UseTabletMic}" Margin="0,8,0,0"
-                                  ToolTip="La voce del microfono del tablet diventa «Microfono Altrove» in Windows: sceglilo come microfono in Teams, Discord, Zoom. La prima volta installa usbip-win2.">
-                            <TextBlock Text="Usa il microfono del ricevitore («Microfono Altrove»)" />
-                        </CheckBox>
-                        <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                   Text="Dal ricevitore si possono anche cambiare modalità e qualità durante la trasmissione." />
-                    </StackPanel>
-                </Border>
-                <Border Style="{StaticResource Card}" Margin="0">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionTitle}" Text="RISOLUZIONE" />
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="RISOLUZIONE" Margin="0,12,0,8" />
                         <ItemsControl ItemsSource="{Binding ResolutionChoices}" Tag="resolution"
                                       ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
                         <TextBlock Style="{StaticResource SectionTitle}" Text="FLUIDITÀ" Margin="0,8,0,8" />
                         <ItemsControl ItemsSource="{Binding FpsChoices}" Tag="fps"
                                       ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
+                        <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                   Text="90 e 120 fps solo se lo schermo del ricevitore e quello del PC (in Estendi lo schermo principale) arrivano a quella frequenza: altrimenti Altrove manda il massimo possibile." />
                         <TextBlock Style="{StaticResource SectionTitle}" Text="FORMATO VIDEO" Margin="0,8,0,8" />
-                        <ItemsControl ItemsSource="{Binding CodecChoices}" Tag="codec" ItemsPanel="{StaticResource WrapPanel}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <RadioButton Style="{StaticResource Chip}" Content="{Binding Label}" IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                                 IsEnabled="{Binding IsAvailable}" ToolTip="{Binding Hint}" ToolTipService.ShowOnDisabled="True"
-                                                 GroupName="codec" />
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                        <ItemsControl ItemsSource="{Binding CodecChoices}" Tag="codec"
+                                      ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
                         <TextBlock Style="{StaticResource SectionTitle}" Text="QUALITÀ (BITRATE)" Margin="0,8,0,8" />
                         <ItemsControl ItemsSource="{Binding BitrateChoices}" Tag="bitrate"
                                       ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
-                        <CheckBox IsChecked="{Binding AdaptiveBitrate}" Margin="0,4,0,0"
-                                  ToolTip="Quando la rete non ce la fa, Altrove abbassa da solo la qualità invece di bloccare l'immagine, e la riporta su quella scelta appena la rete regge.">
+                        <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                   Text="Automatica adatta il flusso allo schermo del ricevitore. Se l'immagine scatta su Wi-Fi, prova meno fps o un bitrate più basso." />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="PER TUTTI I RICEVITORI" />
+                        <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,-4,0,8"
+                                   Text="Valgono per tutte le trasmissioni insieme. Audio, microfono e latenza si cambiano anche dal pannello di un ricevitore: cambiano per tutti." />
+                        <CheckBox IsChecked="{Binding AllowTouch}"
+                                  ToolTip="Dal pannello del ricevitore si sceglie tra tocco (si clicca dove si tocca) e trackpad (il dito muove il puntatore); la tastiera del ricevitore scrive nella finestra attiva del PC.">
+                            <TextBlock Text="Usa il PC dai ricevitori (tocco, trackpad e tastiera)" />
+                        </CheckBox>
+                        <CheckBox IsChecked="{Binding ReceiverDrawsCursor}" Margin="0,8,0,0"
+                                  ToolTip="Il ricevitore disegna il puntatore del PC, identico a quello di Windows (anche personalizzato, ingrandito o animato): si muove subito, senza aspettare il video. Il cursore di testo resta nell'immagine.">
+                            <TextBlock Text="I ricevitori disegnano il puntatore (più reattivo)" />
+                        </CheckBox>
+                        <CheckBox IsChecked="{Binding SendAudio}" Margin="0,8,0,0"
+                                  ToolTip="Quello che il PC sta suonando arriva a tutti i ricevitori che trasmettono.">
+                            <TextBlock Text="Manda l'audio del PC ai ricevitori" />
+                        </CheckBox>
+                        <CheckBox IsChecked="{Binding UseTabletMic}" Margin="0,8,0,0"
+                                  ToolTip="La voce del microfono del tablet diventa «Microfono Altrove» in Windows: sceglilo come microfono in Teams, Discord, Zoom. Con più ricevitori si sente il primo che parla. La prima volta installa usbip-win2.">
+                            <TextBlock Text="Usa il microfono del ricevitore («Microfono Altrove»)" />
+                        </CheckBox>
+                        <CheckBox IsChecked="{Binding AdaptiveBitrate}" Margin="0,8,0,0"
+                                  ToolTip="Quando la rete non ce la fa, Altrove abbassa da solo la qualità invece di bloccare l'immagine, e la riporta su quella scelta appena la rete regge. Ogni ricevitore si adatta alla sua rete.">
                             <TextBlock Text="Adatta la qualità alla rete (al massimo quella scelta)" />
                         </CheckBox>
-                        <CheckBox IsChecked="{Binding LowLatency}" Margin="0,4,0,0"
-                                  ToolTip="Encoder nella modalità più veloce, code brevi e Wi-Fi del ricevitore sempre sveglio. L'immagine può essere un po' meno nitida e, se la rete fatica, salta qualche fotogramma invece di restare indietro.">
+                        <CheckBox IsChecked="{Binding LowLatency}" Margin="0,8,0,0"
+                                  ToolTip="Encoder nella modalità più veloce, code brevi e Wi-Fi del ricevitore sempre sveglio. L'immagine può essere un po' meno nitida e, se la rete fatica, salta qualche fotogramma invece di restare indietro. Cambiarlo fa ripartire tutte le trasmissioni.">
                             <TextBlock Text="Riduci la latenza al minimo" />
                         </CheckBox>
-                        <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,6,0,10"
-                                   Text="Automatica adatta il flusso allo schermo del ricevitore. Se l'immagine scatta su Wi-Fi, prova 30 fps o un bitrate più basso." />
-                        <CheckBox IsChecked="{Binding SoftwareEncoder}"
-                                  ToolTip="Più lento: serve solo se la scheda video non ha un encoder H.264 o dà problemi. Vale per tutti i ricevitori.">
+                        <CheckBox IsChecked="{Binding SoftwareEncoder}" Margin="0,8,0,0"
+                                  ToolTip="Più lento: serve solo se la scheda video non ha un encoder H.264 o dà problemi.">
                             <TextBlock Text="Usa l'encoder software" />
                         </CheckBox>
                     </StackPanel>

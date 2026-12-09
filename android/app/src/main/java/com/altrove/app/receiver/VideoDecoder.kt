@@ -210,6 +210,11 @@ class VideoDecoder(
         val codec = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(mime)
         return try {
             codec.configure(format, surface, null, 0)
+            // A 90 or 120 fps stream shows at that rate only if Android runs the screen there: many phones keep apps
+            // at 60 Hz unless the surface asks for more.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { surface.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
+            }
             // When each frame really reached the screen (after the compositor), for the latency. Callbacks on the main
             // thread: this one has no Looper. Some devices never call it: then the time it was handed over counts.
             runCatching { codec.setOnFrameRenderedListener({ _, pts, nanos -> countLatency(pts, nanos, onScreen = true) }, null) }

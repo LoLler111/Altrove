@@ -56,6 +56,11 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   I monitor virtuali hanno la frequenza dello schermo principale (`VirtualMonitor.MatchingRefreshRate`, 60–240 Hz), non gli
   fps del flusso: a 30 Hz accanto a un 144 Hz le finestre trascinate sui virtuali scattavano anche sul PC (Windows
   compone male schermi a frequenze diverse); i fotogrammi in più li scarta il pacer. Va verificato sul fisso.
+- Fps per ricevitore (dalla 0.8.2): 30, 60, 90, 120. `ReceiverStream.FpsLimits` toglie quelli oltre il `refreshRate` del
+  ricevitore (Android manda la frequenza più alta del suo schermo, `MainActivity.displayInfo`) e oltre lo schermo trasmesso
+  (duplicato, o in Estendi il virtuale = principale); `StreamFps` trasmette il più alto non oltre quello scelto, il profilo
+  tiene la scelta. Android chiede allo schermo la frequenza del flusso (`Surface.setFrameRate` in `VideoDecoder`).
+  Finestra del PC e pannello Android: impostazioni del ricevitore e impostazioni per tutti in due gruppi separati.
 - Puntatore disegnato dal ricevitore (funzione `cursor`, dalla 0.8, casella «Il ricevitore disegna il puntatore»):
   `Capture/Input/CursorTracker` legge il cursore di Windows ~200 volte al secondo, lo fa disegnare a Windows (`DrawIconEx`) alla
   misura che ha su quel monitor (DPI del monitor / DPI di sistema) su nero e su bianco (`Core/Input/CursorPixels`, testato:

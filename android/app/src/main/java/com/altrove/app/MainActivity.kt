@@ -82,10 +82,18 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    /** The physical screen in pixels, landscape or portrait as it is now. */
+    /**
+     * The physical screen in pixels, landscape or portrait as it is now, and the highest refresh rate it can run at
+     * that size: phones with adaptive refresh report 60 Hz while idle, and the PC offers 90 and 120 fps from this.
+     */
     @Suppress("DEPRECATION")
     private fun displayInfo(): DisplayInfo {
-        val refresh = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay)?.refreshRate ?: 60f
+        val shown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
+        val refresh = shown?.let { d ->
+            val mode = d.mode
+            d.supportedModes.filter { it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight }
+                .maxOfOrNull { it.refreshRate } ?: d.refreshRate
+        } ?: 60f
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = windowManager.maximumWindowMetrics.bounds
             return DisplayInfo(bounds.width(), bounds.height(), refresh.toDouble())
