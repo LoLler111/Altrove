@@ -24,6 +24,7 @@ public sealed class CursorTracker : IDisposable
 
     private readonly object _lock = new();
     private readonly Dictionary<(IntPtr Handle, int Size), int> _shapeOfHandle = [];
+    private readonly Dictionary<(IntPtr Cursor, IntPtr Monitor), int> _sizeOfHandle = [];
     // Shared by every tracker of the process: the same pixels always get the same id, so a connection that already
     // has a shape (SenderSession.HasCursorShape) is right even when the stream starts again with a new tracker.
     private static readonly object ShapesLock = new();
@@ -146,7 +147,12 @@ public sealed class CursorTracker : IDisposable
         var shape = _last?.Shape ?? 0;
         if (visible)
         {
-            var size = DrawnSizeOn(info.Cursor, monitor.Handle);
+            // GetIconInfo copies the cursor's bitmaps: once per cursor and monitor, not 250 times a second (with two
+            // receivers that was 500 calls a second on Windows' window manager lock while windows were being dragged).
+            if (redraw)
+                _sizeOfHandle.Clear();
+            if (!_sizeOfHandle.TryGetValue((info.Cursor, monitor.Handle), out var size))
+                _sizeOfHandle[(info.Cursor, monitor.Handle)] = size = DrawnSizeOn(info.Cursor, monitor.Handle);
             if (redraw)
                 _shapeOfHandle.Remove((info.Cursor, size));
             if (!_shapeOfHandle.TryGetValue((info.Cursor, size), out shape))

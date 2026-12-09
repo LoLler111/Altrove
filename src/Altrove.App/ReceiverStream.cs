@@ -392,11 +392,14 @@ internal sealed class ReceiverStream
                 Say($"Creo lo schermo virtuale per {_name}…");
                 var (w, h, maxW, maxH) = ReceiverLimits(session);
                 var size = ResolutionPlanner.ExtendSize(w, h, maxW, maxH, profile.MaxHeight);
-                var mode = new DisplayMode(size.Width, size.Height, profile.Fps);
-                // Every size and rate this receiver can pick, so the driver already offers the next change of resolution.
+                // At the primary screen's refresh rate, not the stream's: see VirtualMonitor.MatchingRefreshRate.
+                var refresh = VirtualMonitor.MatchingRefreshRate();
+                var mode = new DisplayMode(size.Width, size.Height, refresh);
+                // Every size this receiver can pick, so the driver already offers the next change of resolution
+                // (a change of frame rate needs no other mode).
                 var sizes = _host.Heights.Select(height => ResolutionPlanner.ExtendSize(w, h, maxW, maxH, height))
                     .Concat(ResolutionPlanner.Extend(w, h, maxW, maxH).Select(r => (r.Width, r.Height)));
-                OfferedModes = sizes.SelectMany(s => _host.FpsValues.Select(f => new DisplayMode(s.Width, s.Height, f))).Append(mode).Distinct().ToList();
+                OfferedModes = sizes.Select(s => new DisplayMode(s.Width, s.Height, refresh)).Append(mode).Distinct().ToList();
                 VirtualMode = mode;
                 target = await _host.AttachVirtualAsync(this, mode, token);
                 if (profile.Scale > 0 && !DisplayScale.Set(target.DeviceName, profile.Scale))

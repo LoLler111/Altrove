@@ -132,6 +132,19 @@ public static class VirtualMonitor
     }
 
     /// <summary>
+    /// The refresh rate of the virtual monitors: the primary screen's (60 if Windows does not say, or outside 60–240 Hz),
+    /// whatever the stream's frame rate. A virtual monitor at the stream's 30 or 60 Hz next to a 144 Hz screen made
+    /// windows dragged onto it stutter on the PC too (Windows composes screens of mixed rates badly); the stream keeps
+    /// its own rate anyway, the frame pacer drops the extra frames.
+    /// </summary>
+    public static int MatchingRefreshRate()
+    {
+        var primary = Monitors.List().FirstOrDefault(m => m.IsPrimary && !m.IsVirtual);
+        var rate = primary is null ? 0 : DisplaySettings.Current(primary.DeviceName)?.Refresh ?? 0;
+        return rate is >= 60 and <= 240 ? rate : 60;
+    }
+
+    /// <summary>
     /// The virtual monitor's mode for a receiver: its screen in landscape, shrunk to the user's limit and
     /// the decoder's, with even sides.
     /// </summary>
