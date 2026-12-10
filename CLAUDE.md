@@ -90,7 +90,8 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   le trasmissioni `GCSettings.LatencyMode = SustainedLowLatency` (`MainViewModel.UpdateQuiet`), niente raccolte complete
   bloccanti. Android: `VideoPacket.parse` legge il pacchetto nel buffer di Java-WebSocket senza copiarlo (la libreria
   ne alloca uno nuovo per ogni messaggio, verificato sulla 1.5.7: se si aggiorna la libreria va ricontrollato).
-- Spazio su disco: `altrove.log` passa ad `altrove.old.log` oltre 1 MB (`App.Log`), quindi al massimo ~2 MB. Nessun file
+- Spazio su disco: `altrove.log` passa ad `altrove.old.log` oltre 1 MB (`App.RotateLog`, anche all'avvio), quindi al massimo ~2 MB;
+  uno molto più grande (versioni prima della 0.8.4) tiene in `altrove.old.log` solo l'ultimo MB, da una riga intera. Nessun file
   temporaneo; impostazioni e token in `settings.json` (pochi KB), su Android solo SharedPreferences. Installazione ~190 MB
   (.NET autonomo; `SatelliteResourceLanguages` = it toglie le altre 12 lingue di .NET, ~17 MB) più l'ultimo pacchetto
   completo che Velopack tiene in `packages`. Windows Forms (~25 MB) c'è solo per l'icona nell'area di notifica.

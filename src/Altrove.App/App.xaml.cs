@@ -29,11 +29,47 @@ public partial class App : Application
             lock (LogLock)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
-                var file = new FileInfo(LogPath);
-                if (file.Exists && file.Length > MaxLogBytes)
-                    File.Move(LogPath, Path.ChangeExtension(LogPath, ".old.log"), overwrite: true);
+                RotateLog();
                 File.AppendAllText(LogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {text}{Environment.NewLine}");
             }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Past <see cref="MaxLogBytes"/> the log becomes altrove.old.log. One much bigger (written before there was a
+    /// limit, or by a loop of errors) keeps only its last megabyte there, so the 2 MB hold from the first rotation.
+    /// A failure here (the file in use by another copy) never costs the line being written.
+    /// </summary>
+    private static void RotateLog()
+    {
+        try
+        {
+            var file = new FileInfo(LogPath);
+            if (!file.Exists || file.Length <= MaxLogBytes)
+                return;
+            var old = Path.ChangeExtension(LogPath, ".old.log");
+            if (file.Length <= 2 * MaxLogBytes)
+            {
+                File.Move(LogPath, old, overwrite: true);
+                return;
+            }
+            using (var source = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var target = new FileStream(old, FileMode.Create, FileAccess.Write))
+            {
+                source.Seek(-MaxLogBytes, SeekOrigin.End);
+                // From the first whole line on.
+                int b;
+                while ((b = source.ReadByte()) >= 0 && b != '\n')
+                {
+                }
+                var note = System.Text.Encoding.UTF8.GetBytes($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] (log precedente tagliato: solo l'ultima parte){Environment.NewLine}");
+                target.Write(note);
+                source.CopyTo(target);
+            }
+            File.Delete(LogPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -43,6 +79,9 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // An oversized log from an older version shrinks at once, not at the first line written.
+        lock (LogLock)
+            RotateLog();
         AppDomain.CurrentDomain.UnhandledException += (_, args) => Log($"Errore non gestito: {args.ExceptionObject}");
         TaskScheduler.UnobservedTaskException += (_, args) => Log($"Errore in un'attività: {args.Exception}");
         DispatcherUnhandledException += (_, args) => Log($"Errore nell'interfaccia: {args.Exception}");
