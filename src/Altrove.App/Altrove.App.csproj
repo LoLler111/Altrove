@@ -16,6 +16,8 @@
     <StartupObject>Altrove.App.Program</StartupObject>
     <!-- The same drawing as the Android launcher icon: tools/icon/make-icon.ps1 makes it. -->
     <ApplicationIcon>Assets\Altrove.ico</ApplicationIcon>
+    <!-- .NET's own messages only in Italian (English is built in): the other 12 languages were ~17 MB per install. -->
+    <SatelliteResourceLanguages>it</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>

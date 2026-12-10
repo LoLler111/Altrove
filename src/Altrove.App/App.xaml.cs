@@ -18,12 +18,22 @@ public partial class App : Application
     /// <summary>Where errors nobody caught end up, for bug reports: %LOCALAPPDATA%\Altrove\altrove.log.</summary>
     public static string LogPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Altrove", "altrove.log");
 
+    // Past this the log becomes altrove.old.log (the one before is dropped): at most about 2 MB on disk, ever.
+    private const long MaxLogBytes = 1024 * 1024;
+    private static readonly object LogLock = new();
+
     public static void Log(string text)
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
-            File.AppendAllText(LogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {text}{Environment.NewLine}");
+            lock (LogLock)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+                var file = new FileInfo(LogPath);
+                if (file.Exists && file.Length > MaxLogBytes)
+                    File.Move(LogPath, Path.ChangeExtension(LogPath, ".old.log"), overwrite: true);
+                File.AppendAllText(LogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {text}{Environment.NewLine}");
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

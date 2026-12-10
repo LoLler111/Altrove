@@ -86,6 +86,14 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   (`ApplyLightDefaults`, una volta sola) e con l'encoder software gli fps si fermano a 60 (`ReceiverStream.FpsLimits`).
   Android: `VideoDecoder` con il decoder vuoto dorme sulla coda (250 ms, un pacchetto lo sveglia subito) invece di
   guardarla ogni 5 ms; un decoder che si tiene un fotogramma per 500 ms non lo tiene più sveglio.
+  GC (0.8.4): su Windows quello predefinito per il desktop (workstation, in background; niente Server GC), e durante
+  le trasmissioni `GCSettings.LatencyMode = SustainedLowLatency` (`MainViewModel.UpdateQuiet`), niente raccolte complete
+  bloccanti. Android: `VideoPacket.parse` legge il pacchetto nel buffer di Java-WebSocket senza copiarlo (la libreria
+  ne alloca uno nuovo per ogni messaggio, verificato sulla 1.5.7: se si aggiorna la libreria va ricontrollato).
+- Spazio su disco: `altrove.log` passa ad `altrove.old.log` oltre 1 MB (`App.Log`), quindi al massimo ~2 MB. Nessun file
+  temporaneo; impostazioni e token in `settings.json` (pochi KB), su Android solo SharedPreferences. Installazione ~190 MB
+  (.NET autonomo; `SatelliteResourceLanguages` = it toglie le altre 12 lingue di .NET, ~17 MB) più l'ultimo pacchetto
+  completo che Velopack tiene in `packages`. Windows Forms (~25 MB) c'è solo per l'icona nell'area di notifica.
 - Ripiego: se encoder o conversione GPU falliscono in trasmissione, `ScreenVideoSource` ricostruisce la catena senza
   il pezzo rotto (encoder hardware successivo, poi software; conversione CPU), stessa connessione, al massimo 3 volte;
   i pezzi rotti restano esclusi finché il processo vive. Conta come rotto anche un encoder che riceve fotogrammi ma

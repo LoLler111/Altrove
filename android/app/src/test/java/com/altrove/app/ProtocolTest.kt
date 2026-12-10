@@ -34,6 +34,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -102,6 +103,22 @@ class ProtocolTest {
         assertEquals(256L, packet.presentationMicros)
         assertEquals(5, packet.length)
         assertNull(VideoPacket.parse(ByteBuffer.wrap(byteArrayOf(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))))
+        // Read in place, without a copy.
+        assertSame(bytes, packet.data)
+        assertEquals(10, packet.offset)
+    }
+
+    @Test
+    fun video_packet_in_the_middle_of_a_buffer_or_read_only() {
+        val bytes = byteArrayOf(9, 9, 1, 1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 1, 0x65, 9)
+        val middle = ByteBuffer.wrap(bytes, 2, 15).slice()
+        val packet = VideoPacket.parse(middle)!!
+        assertEquals(7L, packet.presentationMicros)
+        assertEquals(5, packet.length)
+        assertEquals(listOf<Byte>(0, 0, 0, 1, 0x65), packet.data.copyOfRange(packet.offset, packet.offset + packet.length).toList())
+        val readOnly = VideoPacket.parse(ByteBuffer.wrap(bytes, 2, 15).asReadOnlyBuffer())!!
+        assertEquals(7L, readOnly.presentationMicros)
+        assertEquals(listOf<Byte>(0, 0, 0, 1, 0x65), readOnly.data.copyOfRange(readOnly.offset, readOnly.offset + readOnly.length).toList())
     }
 
     @Test

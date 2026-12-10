@@ -1,3 +1,4 @@
+using System.Runtime;
 using System.Collections.ObjectModel;
 using System.Windows;
 using Altrove.Capture;
@@ -222,6 +223,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
 
     private void UpdateQuiet()
     {
+        // While anything streams the GC avoids full blocking collections (background ones only): a pause of
+        // several ms in the middle of the pipeline is a frame late on the receiver. Back to normal when idle.
+        var latency = _streams.Count > 0 ? GCLatencyMode.SustainedLowLatency : GCLatencyMode.Interactive;
+        if (GCSettings.LatencyMode != latency)
+            GCSettings.LatencyMode = latency;
         _browser.Quiet = Quiet;
         if (!Quiet)
             _probeNap?.Cancel(); // the dots up to date as soon as the window shows

@@ -375,13 +375,25 @@ class VideoPacket(val flags: Int, val presentationMicros: Long, val data: ByteAr
         const val FLAG_KEYFRAME = 1
         const val FLAG_PARAMETER_SETS = 2
 
+        /**
+         * The packet in [buffer], which it must not reuse afterwards: a heap buffer is read in place, not copied
+         * (Java-WebSocket allocates a new one for every message, and a frame copied again is a second large array
+         * per frame for the garbage collector).
+         */
         fun parse(buffer: ByteBuffer): VideoPacket? {
-            if (buffer.remaining() < HEADER_SIZE) return null
-            val bytes = ByteArray(buffer.remaining())
-            buffer.get(bytes)
-            if (bytes[0].toInt() != KIND_VIDEO) return null
-            val pts = ByteBuffer.wrap(bytes, 2, 8).order(ByteOrder.BIG_ENDIAN).long
-            return VideoPacket(bytes[1].toInt() and 0xFF, pts, bytes, HEADER_SIZE, bytes.size - HEADER_SIZE)
+            val length = buffer.remaining()
+            if (length < HEADER_SIZE) return null
+            val start = buffer.position()
+            if (buffer.get(start).toInt() != KIND_VIDEO) return null
+            val flags = buffer.get(start + 1).toInt() and 0xFF
+            val pts = buffer.duplicate().order(ByteOrder.BIG_ENDIAN).getLong(start + 2)
+            if (buffer.hasArray() && !buffer.isReadOnly) {
+                val offset = buffer.arrayOffset() + start
+                return VideoPacket(flags, pts, buffer.array(), offset + HEADER_SIZE, length - HEADER_SIZE)
+            }
+            val bytes = ByteArray(length - HEADER_SIZE)
+            buffer.duplicate().apply { position(start + HEADER_SIZE) }.get(bytes)
+            return VideoPacket(flags, pts, bytes, 0, bytes.size)
         }
     }
 }
