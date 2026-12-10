@@ -72,6 +72,9 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   Le forme hanno id per processo (stessi pixel, stesso id). WGC cattura senza puntatore; quelli che invertono (cursore di testo)
   il tablet non li può disegnare sopra un SurfaceView, quindi tornano nell'immagine (`Core/Input/CursorRoute`,
   `ScreenCapture.SetIncludeCursor` riavvia la sessione di cattura, se no il puntatore restava nell'ultimo fotogramma).
+  Solo quelli in bianco e nero, però: un cursore *a colori* con pixel che invertono (la I del testo nella sessione avanzata
+  di Hyper-V, creata dal client di Desktop remoto) WGC non lo disegnava e spariva sopra le caselle di testo; ora lo disegna
+  il ricevitore, nero con contorno bianco (`CursorPixels.OutlineInverted`, testato; `CursorTracker.Draw`). Va verificato sul fisso.
   Android: `receiver/RemoteCursor.kt` (testato) e `ui/CursorOverlay.kt` sopra il video, sul tablet e sulla TV.
   Va verificato sul fisso: che il monitor virtuale (cursore software del driver) non lo metta comunque nell'immagine, e che la
   misura coincida (`altrove-cli cursor` salva le forme in PNG; `altrove-cli send … --cursor`).

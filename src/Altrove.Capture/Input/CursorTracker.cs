@@ -286,26 +286,26 @@ public sealed class CursorTracker : IDisposable
     /// <summary>The cursor's own size and how big Windows draws it on that monitor (scaled to its DPI).</summary>
     private static int DrawnSizeOn(IntPtr cursor, IntPtr monitor)
     {
-        var (width, _, _, _) = Measure(cursor);
+        var (width, _, _, _, _) = Measure(cursor);
         var systemDpi = (int)GetDpiForSystem();
         var monitorDpi = GetDpiForMonitor(monitor, 0, out var dpiX, out _) == 0 ? (int)dpiX : systemDpi;
         return Math.Clamp(CursorPixels.DrawnSize(width, monitorDpi, systemDpi), 1, MaxSize);
     }
 
-    /// <summary>Width, height and hotspot of a cursor's bitmap, as it was loaded.</summary>
-    private static (int Width, int Height, int HotX, int HotY) Measure(IntPtr cursor)
+    /// <summary>Width, height and hotspot of a cursor's bitmap, as it was loaded, and whether it is a colour cursor.</summary>
+    private static (int Width, int Height, int HotX, int HotY, bool Color) Measure(IntPtr cursor)
     {
         if (!GetIconInfo(cursor, out var icon))
-            return (32, 32, 0, 0);
+            return (32, 32, 0, 0, false);
         try
         {
             var bitmap = default(BitmapHeader);
             if (icon.Color != IntPtr.Zero && GetObject(icon.Color, Marshal.SizeOf<BitmapHeader>(), ref bitmap) != 0)
-                return (bitmap.Width, bitmap.Height, icon.HotX, icon.HotY);
+                return (bitmap.Width, bitmap.Height, icon.HotX, icon.HotY, true);
             // Black and white cursors keep the AND and XOR masks one above the other in one bitmap.
             if (icon.Mask != IntPtr.Zero && GetObject(icon.Mask, Marshal.SizeOf<BitmapHeader>(), ref bitmap) != 0)
-                return (bitmap.Width, bitmap.Height / 2, icon.HotX, icon.HotY);
-            return (32, 32, icon.HotX, icon.HotY);
+                return (bitmap.Width, bitmap.Height / 2, icon.HotX, icon.HotY, false);
+            return (32, 32, icon.HotX, icon.HotY, icon.Color != IntPtr.Zero);
         }
         finally
         {
@@ -318,11 +318,14 @@ public sealed class CursorTracker : IDisposable
 
     /// <summary>
     /// The cursor as Windows draws it, <paramref name="size"/> pixels wide, every frame of an animated one;
-    /// null if Windows would not draw it.
+    /// null if Windows would not draw it. Only black and white cursors keep their inverting pixels (and go in the
+    /// picture, <see cref="CursorRoute"/>): Windows' capture draws those right, but leaves out colour cursors with
+    /// inverting pixels, like the text cursor the Remote Desktop client makes for a Hyper-V enhanced session (it vanished
+    /// over text fields). Those are drawn by the receiver, black with a white outline (<see cref="CursorPixels.OutlineInverted"/>).
     /// </summary>
     public static CursorShape? Draw(IntPtr cursor, int size)
     {
-        var (width, height, hotX, hotY) = Measure(cursor);
+        var (width, height, hotX, hotY, color) = Measure(cursor);
         if (width <= 0 || height <= 0)
             return null;
         var drawnWidth = Math.Clamp(size, 1, MaxSize);
@@ -348,7 +351,10 @@ public sealed class CursorTracker : IDisposable
                 return null;
             CursorPixels.FromBlackAndWhite(onBlack, onWhite).CopyTo(rgba, frame * frameBytes);
         }
-        return new CursorShape(0, drawnWidth, drawnHeight, drawnHotX, drawnHotY, frames, frameMs, rgba);
+        var shape = new CursorShape(0, drawnWidth, drawnHeight, drawnHotX, drawnHotY, frames, frameMs, rgba);
+        return color && shape.HasInvert
+            ? shape with { Rgba = CursorPixels.OutlineInverted(rgba, drawnWidth, drawnHeight) }
+            : shape;
     }
 
     private static bool TryGetFrameInfo(IntPtr cursor, out uint rate, out uint steps)

@@ -48,6 +48,47 @@ public static class CursorPixels
     }
 
     /// <summary>
+    /// A pointer whose inverting pixels the receiver draws itself: each becomes opaque black and the transparent pixels
+    /// around it opaque white, as a text cursor looks on white and still shows on black. For the colour cursors with
+    /// inverting pixels that Windows' capture leaves out of the picture (the text cursor of a Hyper-V enhanced
+    /// session, created by the Remote Desktop client), which the receiver cannot invert over its video.
+    /// </summary>
+    /// <param name="rgba">The pointer's frames, one under the other, as <see cref="FromBlackAndWhite"/> gives them.</param>
+    public static byte[] OutlineInverted(ReadOnlySpan<byte> rgba, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || rgba.Length % (width * height * 4) != 0)
+            throw new ArgumentException("The pixels do not match the size.");
+        var result = rgba.ToArray();
+        var rows = rgba.Length / (width * 4); // every frame, one under the other
+        for (var y = 0; y < rows; y++)
+        {
+            var frameTop = y / height * height;
+            for (var x = 0; x < width; x++)
+            {
+                var i = (y * width + x) * 4;
+                if (!Protocol.CursorShape.IsInvert(rgba.Slice(i, 4)))
+                    continue;
+                result[i] = result[i + 1] = result[i + 2] = 0;
+                result[i + 3] = 255;
+                // The outline stays inside the frame: the frames of an animated pointer touch each other.
+                for (var ny = Math.Max(frameTop, y - 1); ny <= Math.Min(frameTop + height - 1, y + 1); ny++)
+                {
+                    for (var nx = Math.Max(0, x - 1); nx <= Math.Min(width - 1, x + 1); nx++)
+                    {
+                        var n = (ny * width + nx) * 4;
+                        if (rgba[n + 3] == 0 && !Protocol.CursorShape.IsInvert(rgba.Slice(n, 4)))
+                        {
+                            result[n] = result[n + 1] = result[n + 2] = 255;
+                            result[n + 3] = 255;
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
     /// Where the pointer's hotspot is on a screen of the PC, as a position on its picture from 0 to 1 (4 decimals,
     /// like touches); false when it is on another screen.
     /// </summary>

@@ -75,4 +75,30 @@ public class CursorPixelsTests
         // Hidden by Windows: nobody draws it.
         Assert.Equal((position with { Visible = false }, false), CursorRoute.For(position with { Visible = false }, shapeInverts: true));
     }
+
+    [Fact]
+    public void Inverting_pixels_drawn_by_the_receiver_are_black_with_a_white_outline()
+    {
+        // Two frames of 3×3, one under the other: an inverting pixel in the middle of the first, a red one in the second.
+        var invert = CursorShape.InvertPixel.ToArray();
+        byte[] clear = [0, 0, 0, 0], red = [255, 0, 0, 255], black = [0, 0, 0, 255], white = [255, 255, 255, 255];
+        byte[] Pixels(params byte[][] p) => p.SelectMany(x => x).ToArray();
+        var rgba = Pixels(
+            clear, clear, clear,
+            clear, invert, clear,
+            clear, clear, red,
+            clear, clear, clear,
+            clear, clear, clear,
+            clear, clear, red);
+        var outlined = CursorPixels.OutlineInverted(rgba, 3, 3);
+        Assert.Equal(Pixels(
+            white, white, white,
+            white, black, white,
+            white, white, red,      // the outline does not cover what the pointer draws…
+            clear, clear, clear,    // …nor spill into the next frame
+            clear, clear, clear,
+            clear, clear, red), outlined);
+        Assert.False(new CursorShape(1, 3, 3, 1, 1, 2, 100, outlined).HasInvert);
+        Assert.Throws<ArgumentException>(() => CursorPixels.OutlineInverted(new byte[20], 3, 3));
+    }
 }
