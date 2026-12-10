@@ -23,6 +23,10 @@ import java.util.concurrent.TimeUnit
  * With [lowLatency] ("Riduci la latenza al minimo") the queue is shorter, and while the decoder holds a frame the
  * loop waits on the decoder's output rather than on the network queue, so a decoded frame is shown the moment it
  * comes out instead of up to 5 ms later.
+ *
+ * With nothing in the decoder and nothing arriving (a still PC screen sends nothing) the thread sleeps on the queue
+ * until the next packet wakes it, instead of looking 200 times a second: that was most of what the app cost a
+ * phone's battery while the picture stood still.
  */
 class VideoDecoder(
     private val surface: Surface,
@@ -43,6 +47,8 @@ class VideoDecoder(
     // Decoder thread only: frames given to the decoder and not out yet. Some decoders swallow one now and then
     // (it only means a little more polling), so it is a hint, reset with the codec.
     private var inFlight = 0
+    // Decoder thread only: when the decoder last gave a frame, or took one (elapsedRealtime).
+    private var lastOutputAt = 0L
     @Volatile private var running = true
     private var codec: MediaCodec? = null
     private val thread = Thread(::loop, "Altrove decoder").apply { priority = Thread.MAX_PRIORITY }
@@ -143,10 +149,17 @@ class VideoDecoder(
         val queuedAt = HashMap<Long, Long>()
         try {
             while (running) {
+                // A decoder that swallowed a frame (some do) would keep the loop polling for an output that never comes.
+                if (inFlight > 0 && SystemClock.elapsedRealtime() - lastOutputAt > SWALLOWED_AFTER_MS) inFlight = 0
                 // Low latency, decoder busy: only peek at the queue, and wait on the decoder's output below instead.
                 val waitOnDecoder = lowLatency && codec != null && inFlight > 0
                 val packet = try {
-                    if (waitOnDecoder) queue.poll() else queue.poll(5, TimeUnit.MILLISECONDS)
+                    when {
+                        waitOnDecoder -> queue.poll()
+                        // Nothing to take out of the decoder: sleep until a packet comes (it wakes this at once).
+                        inFlight == 0 -> queue.poll(IDLE_WAIT_MS, TimeUnit.MILLISECONDS)
+                        else -> queue.poll(5, TimeUnit.MILLISECONDS)
+                    }
                 } catch (e: InterruptedException) {
                     break
                 }
@@ -272,6 +285,7 @@ class VideoDecoder(
         queuedAt[packet.presentationMicros] = SystemClock.elapsedRealtimeNanos()
         if (queuedAt.size > 64) queuedAt.clear()
         codec.queueInputBuffer(index, 0, packet.length, packet.presentationMicros, 0)
+        if (inFlight == 0) lastOutputAt = SystemClock.elapsedRealtime()
         inFlight++
     }
 
@@ -293,6 +307,7 @@ class VideoDecoder(
             timeout = 0
             if (index < 0) break
             if (inFlight > 0) inFlight--
+            lastOutputAt = SystemClock.elapsedRealtime()
             if (pending >= 0) {
                 codec.releaseOutputBuffer(pending, false)
                 droppedFrames++
@@ -337,6 +352,10 @@ class VideoDecoder(
         // Longest wait on the decoder's output before looking at the network queue again: a frame that arrives
         // meanwhile waits at most this long, a decoded one not at all.
         private const val OUTPUT_WAIT_US = 2_000L
+        // Sleep on the queue with an empty decoder: any packet ends it at once, so it only bounds how long a stop waits.
+        private const val IDLE_WAIT_MS = 250L
+        // No output for this long with frames given: the decoder dropped them, stop waiting for them.
+        private const val SWALLOWED_AFTER_MS = 500L
         // Longest wait for a free decoder input before the frame counts as lost.
         private const val INPUT_WAIT_MS = 150L
         /** Queue marker: frames were thrown away here. */

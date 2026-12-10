@@ -11,13 +11,17 @@ namespace Altrove.Capture.Input;
 /// (<c>DrawIconEx</c>) at the size it has on that monitor, once on black and once on white, so colour, transparency,
 /// inverted pixels (the text cursor), custom and enlarged pointers come out exactly as on the PC
 /// (<see cref="CursorPixels.FromBlackAndWhite"/>). Animated cursors (the busy wheel) bring all their frames.
-/// Polls about 200 times a second on its own thread and raises <see cref="Changed"/> only when something changed.
+/// Every tracker of the process is served by one thread, which reads the pointer once per round for all of them:
+/// about 250 times a second while it moves, 60 once it has been still for a second. <see cref="Changed"/> is raised
+/// only when something changed.
 /// </summary>
 public sealed class CursorTracker : IDisposable
 {
     private const int MaxFrames = 64;
     private const int MaxSize = 256;
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(4);
+    private static readonly TimeSpan IdlePollInterval = TimeSpan.FromMilliseconds(16);
+    private static readonly TimeSpan IdleAfter = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MinSendInterval = TimeSpan.FromMilliseconds(8);
     private static readonly TimeSpan MonitorRefresh = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan ShapeRefresh = TimeSpan.FromSeconds(1);
@@ -32,8 +36,16 @@ public sealed class CursorTracker : IDisposable
     private static readonly Dictionary<int, CursorShape> Shapes = [];
     private static readonly HashSet<int> Inverting = [];
     private static int _nextId = 1;
-    private readonly Thread _thread;
-    private readonly CancellationTokenSource _stop = new();
+    // The one polling thread, shared by every started tracker; it ends when the last one is disposed.
+    private static readonly object PollerLock = new();
+    private static readonly object TickLock = new();
+    private static readonly List<CursorTracker> Active = [];
+    private static Thread? _poller;
+    private bool _disposed;
+    private DateTime _lastSend = DateTime.MinValue;
+    private DateTime _lastMonitor = DateTime.UtcNow;
+    private DateTime _lastShape = DateTime.UtcNow;
+    private (CursorMessage Message, bool InImage)? _pending;
     private string _deviceName;
     private (int Left, int Top, int Width, int Height, IntPtr Handle) _monitor;
     private CursorMessage? _last;
@@ -43,7 +55,6 @@ public sealed class CursorTracker : IDisposable
     {
         _deviceName = monitor.DeviceName;
         _monitor = (monitor.Left, monitor.Top, monitor.Width, monitor.Height, monitor.Handle);
-        _thread = new Thread(Run) { IsBackground = true, Name = "Altrove cursor", Priority = ThreadPriority.AboveNormal };
     }
 
     /// <summary>
@@ -57,7 +68,20 @@ public sealed class CursorTracker : IDisposable
     /// <summary>Failures reading the cursor (e.g. on the secure desktop), for the log.</summary>
     public event Action<string>? Failed;
 
-    public void Start() => _thread.Start();
+    public void Start()
+    {
+        lock (PollerLock)
+        {
+            if (_disposed || Active.Contains(this))
+                return;
+            Active.Add(this);
+            if (_poller is null)
+            {
+                _poller = new Thread(RunShared) { IsBackground = true, Name = "Altrove cursor", Priority = ThreadPriority.AboveNormal };
+                _poller.Start();
+            }
+        }
+    }
 
     /// <summary>Follows another monitor from now on (Estendi's virtual monitor came back with a new size).</summary>
     public void SetMonitor(MonitorInfo monitor)
@@ -84,43 +108,45 @@ public sealed class CursorTracker : IDisposable
             return Shapes.GetValueOrDefault(id);
     }
 
-    private void Run()
+    private static void RunShared()
     {
         timeBeginPeriod(1);
         try
         {
-            var lastSend = DateTime.MinValue;
-            var lastMonitor = DateTime.UtcNow;
-            var lastShape = DateTime.UtcNow;
-            (CursorMessage Message, bool InImage)? pending = null;
-            while (!_stop.IsCancellationRequested)
+            var me = Thread.CurrentThread;
+            var lastChange = DateTime.UtcNow;
+            var previous = default(CursorInfo);
+            while (true)
             {
+                CursorTracker[] trackers;
+                lock (PollerLock)
+                {
+                    if (_poller != me)
+                        return;
+                    trackers = [.. Active];
+                }
                 var now = DateTime.UtcNow;
-                try
+                var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+                var read = GetCursorInfo(ref info);
+                if (read && (info.Cursor != previous.Cursor || info.Flags != previous.Flags
+                    || info.Position.X != previous.Position.X || info.Position.Y != previous.Position.Y))
                 {
-                    if (now - lastMonitor >= MonitorRefresh)
-                    {
-                        lastMonitor = now;
-                        RefreshMonitor();
-                    }
-                    var forget = now - lastShape >= ShapeRefresh;
-                    if (forget)
-                        lastShape = now; // redraw now and then: the pointer size can change in Settings with the same handle
-                    if (Poll(forget) is { } message)
-                        pending = message;
+                    lastChange = now;
+                    previous = info;
                 }
-                catch (Exception ex)
+                lock (TickLock)
                 {
-                    Failed?.Invoke(ex.Message);
+                    foreach (var tracker in trackers)
+                        tracker.Tick(read ? info : null, now);
                 }
-                if (pending is not null && now - lastSend >= MinSendInterval)
+                // A pointer standing still needs no 250 looks a second; the first move brings the pace back.
+                var pace = now - lastChange < IdleAfter ? PollInterval : IdlePollInterval;
+                lock (PollerLock)
                 {
-                    lastSend = now;
-                    var (message, inImage) = pending.Value;
-                    pending = null;
-                    Changed?.Invoke(message, inImage);
+                    if (_poller != me)
+                        return;
+                    Monitor.Wait(PollerLock, pace);
                 }
-                _stop.Token.WaitHandle.WaitOne(PollInterval);
             }
         }
         finally
@@ -129,11 +155,37 @@ public sealed class CursorTracker : IDisposable
         }
     }
 
-    private (CursorMessage, bool)? Poll(bool redraw)
+    /// <summary>One round for this tracker, on the shared thread, with the pointer as read for everyone.</summary>
+    private void Tick(CursorInfo? info, DateTime now)
     {
-        var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
-        if (!GetCursorInfo(ref info))
-            return null;
+        try
+        {
+            if (now - _lastMonitor >= MonitorRefresh)
+            {
+                _lastMonitor = now;
+                RefreshMonitor();
+            }
+            var forget = now - _lastShape >= ShapeRefresh;
+            if (forget)
+                _lastShape = now; // redraw now and then: the pointer size can change in Settings with the same handle
+            if (info is { } read && Poll(read, forget) is { } message)
+                _pending = message;
+        }
+        catch (Exception ex)
+        {
+            Failed?.Invoke(ex.Message);
+        }
+        if (_pending is not null && now - _lastSend >= MinSendInterval)
+        {
+            _lastSend = now;
+            var (message, inImage) = _pending.Value;
+            _pending = null;
+            Changed?.Invoke(message, inImage);
+        }
+    }
+
+    private (CursorMessage, bool)? Poll(CursorInfo info, bool redraw)
+    {
         (int Left, int Top, int Width, int Height, IntPtr Handle) monitor;
         bool force;
         lock (_lock)
@@ -364,10 +416,20 @@ public sealed class CursorTracker : IDisposable
 
     public void Dispose()
     {
-        _stop.Cancel();
-        if (_thread.IsAlive && Thread.CurrentThread != _thread)
-            _thread.Join(TimeSpan.FromSeconds(1));
-        _stop.Dispose();
+        lock (PollerLock)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            Active.Remove(this);
+            if (Active.Count == 0)
+                _poller = null; // the thread sees it and ends
+            Monitor.PulseAll(PollerLock);
+        }
+        // A round already under way may still be raising Changed for this tracker: let it finish, as the old
+        // per-tracker thread was joined (bounded, in case a handler waits on whoever is disposing).
+        if (Monitor.TryEnter(TickLock, TimeSpan.FromSeconds(1)))
+            Monitor.Exit(TickLock);
     }
 
     // ---- Win32 ----

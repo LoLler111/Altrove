@@ -415,7 +415,7 @@ public sealed class SenderSession : IAsyncDisposable
             if (VideoBitstream.Describe(frame.Codec, frame.Data).HasParameterSets)
                 flags |= VideoPacketFlags.ParameterSets;
         }
-        var packet = VideoPacket.Encode(frame.Data.Span, frame.TimestampMicros, flags);
+        var packet = VideoPacket.Encode(frame.Data, frame.TimestampMicros, flags);
         var askKeyframe = false;
         lock (_lock)
         {

@@ -15,7 +15,7 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   Con un intervallo di esattamente 1/60 s un portatile a 120 Hz saltava un vsync ogni tanto e usciva a ~40 fps.
   Il pacer scarta un fotogramma su due a 120 Hz: se lo scartato era l'ultimo prima che lo schermo si fermasse, il tablet
   restava indietro finché qualcosa non cambiava (il menu del tasto destro compariva solo muovendo il mouse).
-  `Core/Video/FrameScheduler` (testato) lo tiene (copia GPU in `ScreenVideoSource`) e lo manda mezzo periodo dopo il suo
+  `Core/Video/FrameScheduler` (testato) lo tiene (`ScreenVideoSource` trattiene il fotogramma WGC stesso, `CapturedFrame.Keep`, niente copia; il pool di WGC ha 3 buffer) e lo manda mezzo periodo dopo il suo
   turno se non ne arriva uno nuovo; dopo l'ultimo cambiamento ripete 2 volte l'ultima immagine (`H264Encoder.Repeat`),
   per i decoder che trattengono un fotogramma finché non arriva il successivo.
 - Estendi: `VirtualDisplay/` comanda il Virtual Display Driver (`third_party/`, file firmati: non modificarli,
@@ -66,7 +66,7 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   tiene la scelta. Android chiede allo schermo la frequenza del flusso (`Surface.setFrameRate` in `VideoDecoder`).
   Finestra del PC e pannello Android: impostazioni del ricevitore e impostazioni per tutti in due gruppi separati.
 - Puntatore disegnato dal ricevitore (funzione `cursor`, dalla 0.8, casella «Il ricevitore disegna il puntatore»):
-  `Capture/Input/CursorTracker` legge il cursore di Windows ~200 volte al secondo, lo fa disegnare a Windows (`DrawIconEx`) alla
+  `Capture/Input/CursorTracker` legge il cursore di Windows (un solo thread per tutti i ricevitori: 250 volte al secondo mentre si muove, 60 da fermo), lo fa disegnare a Windows (`DrawIconEx`) alla
   misura che ha su quel monitor (DPI del monitor / DPI di sistema) su nero e su bianco (`Core/Input/CursorPixels`, testato:
   colore, alfa, pixel che invertono), con tutti i fotogrammi dei puntatori animati (`GetCursorFrameInfo`, non documentata).
   Le forme hanno id per processo (stessi pixel, stesso id). WGC cattura senza puntatore; quelli che invertono (cursore di testo)
@@ -75,6 +75,17 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   Android: `receiver/RemoteCursor.kt` (testato) e `ui/CursorOverlay.kt` sopra il video, sul tablet e sulla TV.
   Va verificato sul fisso: che il monitor virtuale (cursore software del driver) non lo metta comunque nell'immagine, e che la
   misura coincida (`altrove-cli cursor` salva le forme in PNG; `altrove-cli send … --cursor`).
+- Efficienza (0.8.3), per i PC deboli e i portatili a batteria:
+  `GpuNv12Converter` crea le viste del video processor direttamente sui buffer di WGC (una per buffer, in cache) invece di
+  copiare ogni fotogramma nella sua texture; se il driver le rifiuta torna per sempre alla copia (nel log «GPU con copia»).
+  Va verificato sul fisso (AMF) e sull'Intel Arc. `H264Encoder` lascia 10 byte liberi davanti al fotogramma
+  (`VideoPacket.WithHeadroom`, anche `ParameterSetCache`) e `SenderSession` ci scrive l'intestazione senza copiarlo (testato).
+  `MdnsBrowser.Quiet` (finestra nascosta o ridotta a icona e nessuna trasmissione, `MainViewModel.SetWindowShown`):
+  domanda ogni 20 s e giro della /24 ogni 5 min, nessun ricevitore tolto finché è quieto; anche gli indirizzi a mano ogni 30 s.
+  Senza encoder H.264 hardware (`H264Encoder.HasHardwareH264`) il primo avvio parte da 720p, 30 fps, 6 Mbit/s
+  (`ApplyLightDefaults`, una volta sola) e con l'encoder software gli fps si fermano a 60 (`ReceiverStream.FpsLimits`).
+  Android: `VideoDecoder` con il decoder vuoto dorme sulla coda (250 ms, un pacchetto lo sveglia subito) invece di
+  guardarla ogni 5 ms; un decoder che si tiene un fotogramma per 500 ms non lo tiene più sveglio.
 - Ripiego: se encoder o conversione GPU falliscono in trasmissione, `ScreenVideoSource` ricostruisce la catena senza
   il pezzo rotto (encoder hardware successivo, poi software; conversione CPU), stessa connessione, al massimo 3 volte;
   i pezzi rotti restano esclusi finché il processo vive. Conta come rotto anche un encoder che riceve fotogrammi ma

@@ -11,12 +11,17 @@ public sealed class ParameterSetCache(string codec = VideoCodecs.H264)
     private readonly bool _hevc = codec == VideoCodecs.Hevc;
     private readonly Dictionary<int, ReadOnlyMemory<byte>> _sets = [];
 
-    private int[] SetTypes => _hevc ? [Hevc.NalVps, Hevc.NalSps, Hevc.NalPps] : [H264.NalSps, H264.NalPps];
+    private readonly HashSet<int> _present = [];
+
+    private int[] SetTypes => _hevc ? HevcSets : H264Sets;
+    private static readonly int[] HevcSets = [Hevc.NalVps, Hevc.NalSps, Hevc.NalPps];
+    private static readonly int[] H264Sets = [H264.NalSps, H264.NalPps];
 
     public ReadOnlyMemory<byte> Complete(ReadOnlyMemory<byte> accessUnit)
     {
         var keyframe = false;
-        var present = new HashSet<int>();
+        var present = _present;
+        present.Clear();
         var types = SetTypes;
         foreach (var nal in H264.NalUnits(accessUnit))
         {
@@ -32,9 +37,11 @@ public sealed class ParameterSetCache(string codec = VideoCodecs.H264)
         if (!keyframe || present.Count == types.Length || types.Any(t => !_sets.ContainsKey(t)))
             return accessUnit;
         var prefix = H264.ToAnnexB(types.Select(t => _sets[t]));
-        var result = new byte[prefix.Length + accessUnit.Length];
-        prefix.CopyTo(result, 0);
-        accessUnit.Span.CopyTo(result.AsSpan(prefix.Length));
-        return result;
+        // Room for the packet header in front, as the encoder leaves it (VideoPacket.WithHeadroom).
+        var head = VideoPacket.HeaderSize;
+        var result = new byte[head + prefix.Length + accessUnit.Length];
+        prefix.CopyTo(result, head);
+        accessUnit.Span.CopyTo(result.AsSpan(head + prefix.Length));
+        return result.AsMemory(head);
     }
 }

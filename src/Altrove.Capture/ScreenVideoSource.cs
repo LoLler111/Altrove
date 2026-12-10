@@ -37,9 +37,9 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
     private H264Encoder? _encoder;
     private FrameScheduler? _scheduler;
     private Timer? _wakeTimer;
-    // Copy of the newest captured frame the pacer held back (the capture texture is only valid in the callback).
-    private ID3D11Texture2D? _held;
-    private bool _heldValid;
+    // The newest captured frame the pacer held back: Windows' own buffer, kept instead of copied (an 84-a-second full
+    // screen copy with a 144 Hz monitor and a 60 fps stream).
+    private CapturedFrame? _held;
     private volatile bool _disposed;
     private int _recovering;
     private int _recoveries;
@@ -170,6 +170,8 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
                 _capture = null;
                 stale.FrameArrived -= OnFrame;
                 stale.Dispose();
+                lock (_frameLock)
+                    DropHeld(); // a buffer of the old capture's pool
                 StartCapture(device, settings);
             }
             RequestKeyframe();
@@ -198,9 +200,7 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
         lock (_frameLock)
         {
             _scheduler = null;
-            _held?.Dispose();
-            _held = null;
-            _heldValid = false;
+            DropHeld();
             _encoder?.Dispose();
             _converter?.Dispose();
             _device?.Dispose();
@@ -219,24 +219,37 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
     // encoder or device out from under a frame in flight on the capture thread.
     private readonly object _frameLock = new();
 
-    private void OnFrame(ID3D11Texture2D texture, TimeSpan systemTime)
+    private void OnFrame(CapturedFrame frame)
     {
         Interlocked.Increment(ref _captured);
         lock (_frameLock)
         {
-            if (_disposed || _scheduler is not { } scheduler || _device is not { } device)
+            if (_disposed || _scheduler is not { } scheduler)
                 return;
             // The performance counter, as MediaClock: the frames' instants are the capture times the receiver measures from.
             var now = Stopwatch.GetTimestamp();
             if (scheduler.OnCaptured(now) == CapturedFrameAction.Encode)
-                Encode(texture, now);
+            {
+                DropHeld(); // older than this one: never sent
+                Encode(frame.Texture, now);
+            }
             else
             {
-                Hold(device, texture);
+                // This one replaces any frame held before; its buffer goes back to Windows.
+                DropHeld();
+                frame.Keep();
+                _held = frame;
                 _heldAt = now;
             }
             ArmWake(scheduler, now);
         }
+    }
+
+    /// <summary>Gives the held frame's buffer back to Windows. Caller holds <see cref="_frameLock"/>.</summary>
+    private void DropHeld()
+    {
+        _held?.Dispose();
+        _held = null;
     }
 
     // When the held frame was captured: it goes out later, with its own instant.
@@ -268,37 +281,6 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
             OnFailure(new TimeoutException($"{encoder.Name} non produce più video: {encoder.FramesWithoutOutput} fotogrammi senza uscita."), encoder, null);
     }
 
-    /// <summary>Keeps a copy of a frame the pacer held back, on the GPU. Caller holds <see cref="_frameLock"/>.</summary>
-    private void Hold(GraphicsDevice device, ID3D11Texture2D texture)
-    {
-        _heldValid = false;
-        try
-        {
-            var desc = texture.Description;
-            if (_held is null || _held.Description.Width != desc.Width || _held.Description.Height != desc.Height || _held.Description.Format != desc.Format)
-            {
-                _held?.Dispose();
-                _held = null;
-                _held = device.Device.CreateTexture2D(new Texture2DDescription
-                {
-                    Width = desc.Width,
-                    Height = desc.Height,
-                    MipLevels = 1,
-                    ArraySize = 1,
-                    Format = desc.Format,
-                    SampleDescription = new Vortice.DXGI.SampleDescription(1, 0),
-                    Usage = ResourceUsage.Default,
-                });
-            }
-            device.Context.CopyResource(_held, texture);
-            _heldValid = true;
-        }
-        catch (Exception ex) when (ex is SharpGen.Runtime.SharpGenException or COMException)
-        {
-            // Without the copy that frame is lost, as before; the next change sends a new one.
-        }
-    }
-
     /// <summary>The held frame's slot came, or one more copy of the newest picture is due (see <see cref="FrameScheduler"/>).</summary>
     private void OnWake(object? state)
     {
@@ -310,9 +292,16 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
             var now = Stopwatch.GetTimestamp();
             switch (scheduler.OnWake(now))
             {
-                case WakeAction.EncodeHeld when _heldValid && _held is { } held:
-                    _heldValid = false;
-                    Encode(held, _heldAt);
+                case WakeAction.EncodeHeld when _held is { } held:
+                    _held = null;
+                    try
+                    {
+                        Encode(held.Texture, _heldAt);
+                    }
+                    finally
+                    {
+                        held.Dispose();
+                    }
                     break;
                 case WakeAction.Repeat:
                     _encoder?.Repeat(ToMediaTime(now));

@@ -388,13 +388,20 @@ internal sealed class ReceiverStream
             return (values, null);
         var receiverHz = session.Receiver.Display?.RefreshRate is { } r && r > 1 ? r : 60.0;
         var sourceHz = SourceRefreshRate();
+        // The processor alone does not encode 90 or 120 frames a second without taking the PC down with it.
+        var software = _host.SoftwareEncoder || !H264Encoder.HasHardwareH264;
+        var encoderHz = software ? 60.0 : double.MaxValue;
         // A little slack: 59.94 Hz screens, and Windows reporting 143 for 144 Hz.
         static bool Fits(int fps, double hz) => fps <= hz * 1.05;
         var lowest = values.Min();
-        var allowed = values.Where(f => f == lowest || (Fits(f, receiverHz) && Fits(f, sourceHz))).ToList();
+        var allowed = values.Where(f => f == lowest || (Fits(f, receiverHz) && Fits(f, sourceHz) && Fits(f, encoderHz))).ToList();
         if (allowed.Count == values.Count)
             return (allowed, null);
-        var why = receiverHz <= sourceHz
+        var why = encoderHz < Math.Min(receiverHz, sourceHz)
+            ? _host.SoftwareEncoder
+                ? "Con l'encoder software (scelto per tutti i ricevitori) al massimo 60 fps."
+                : "Questo PC non ha un encoder video nella scheda grafica: al massimo 60 fps."
+            : receiverHz <= sourceHz
             ? $"Lo schermo di {_name} arriva a {receiverHz:0} Hz."
             : Profile.IsExtend
                 ? $"Lo schermo principale del PC va a {sourceHz} Hz e quello virtuale ha la stessa frequenza."

@@ -106,13 +106,13 @@ static async Task<int> Stress(Options options)
     else
     {
         capture = new ScreenCapture(device, monitor);
-        capture.FrameArrived += (texture, _) =>
+        capture.FrameArrived += frame =>
         {
             Interlocked.Increment(ref frames);
             if (converter is not null)
             {
-                var d = texture.Description;
-                converter.Convert(texture, (int)d.Width, (int)d.Height);
+                var d = frame.Texture.Description;
+                converter.Convert(frame.Texture, (int)d.Width, (int)d.Height);
             }
         };
         capture.Start();

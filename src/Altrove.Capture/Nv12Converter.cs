@@ -65,6 +65,13 @@ internal sealed class GpuNv12Converter : INv12Converter
     private ID3D11Texture2D? _input;
     private ID3D11VideoProcessorInputView? _inputView;
 
+    // Views straight on the capture's own buffers (a pool of a few, reused by Windows), so the frame is not copied
+    // first: a full-screen copy per frame is a lot of memory traffic on integrated graphics. Drivers that refuse
+    // them get the copy into _input, as before.
+    private readonly Dictionary<IntPtr, ID3D11VideoProcessorInputView> _directViews = [];
+    private bool _directRefused;
+    private const int MaxDirectViews = 8;
+
     public GpuNv12Converter(GraphicsDevice device, int outputWidth, int outputHeight)
     {
         _device = device;
@@ -86,7 +93,7 @@ internal sealed class GpuNv12Converter : INv12Converter
         }
     }
 
-    public string Name => "GPU";
+    public string Name => _directRefused ? "GPU con copia" : "GPU";
     public bool ProducesTextures => true;
 
     private ID3D11Texture2D CreateOutputTexture()
@@ -120,6 +127,9 @@ internal sealed class GpuNv12Converter : INv12Converter
             return;
         _inputView?.Dispose();
         _input?.Dispose();
+        _inputView = null;
+        _input = null;
+        ClearDirectViews();
         _processor?.Dispose();
         var oldEnumerator = _enumerator;
 
@@ -135,26 +145,6 @@ internal sealed class GpuNv12Converter : INv12Converter
             Usage = VideoUsage.OptimalSpeed,
         });
         _processor = _videoDevice.CreateVideoProcessor(_enumerator, 0);
-
-        // Our own copy of the frame: capture surfaces are recycled by Windows and lack the bind flags we need.
-        _input = _device.Device.CreateTexture2D(new Texture2DDescription
-        {
-            Width = (uint)width,
-            Height = (uint)height,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = Format.B8G8R8A8_UNorm,
-            SampleDescription = new SampleDescription(1, 0),
-            Usage = ResourceUsage.Default,
-            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
-        });
-        _inputView = _videoDevice.CreateVideoProcessorInputView(_input, _enumerator, new VideoProcessorInputViewDescription
-        {
-            FourCC = 0,
-            ViewDimension = VideoProcessorInputViewDimension.Texture2D,
-            Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = 0 },
-        });
-
         ConfigureColour();
         _inputWidth = width;
         _inputHeight = height;
@@ -193,7 +183,6 @@ internal sealed class GpuNv12Converter : INv12Converter
     public Nv12Frame Convert(ID3D11Texture2D bgra, int width, int height)
     {
         Prepare(width, height);
-        _device.Context.CopyResource(_input!, bgra);
 
         var index = _next;
         _next = (_next + 1) % RingSize;
@@ -203,10 +192,82 @@ internal sealed class GpuNv12Converter : INv12Converter
         _videoContext.VideoProcessorSetStreamDestRect(_processor!, 0, true, destination);
         _videoContext.VideoProcessorSetOutputTargetRect(_processor!, true, new RawRect(0, 0, _outputWidth, _outputHeight));
         _videoContext.VideoProcessorSetOutputBackgroundColor(_processor!, true, new VideoColor { YCbCr = new VideoColorYCbCrA { Y = 0.0625f, Cb = 0.5f, Cr = 0.5f, A = 1 } });
-        var stream = new VideoProcessorStream { Enable = true, InputSurface = _inputView! };
+
+        if (DirectView(bgra) is { } direct)
+        {
+            var result = _videoContext.VideoProcessorBlt(_processor!, _outputViews[index], 0, 1, [new VideoProcessorStream { Enable = true, InputSurface = direct }]);
+            if (result.Success)
+                return _frames[index];
+            // The driver made the view but will not process from it: the copy from now on.
+            _directRefused = true;
+            ClearDirectViews();
+        }
+
+        var input = CopyInput(bgra, width, height);
+        var stream = new VideoProcessorStream { Enable = true, InputSurface = input };
         _videoContext.VideoProcessorBlt(_processor!, _outputViews[index], 0, 1, [stream]).CheckError();
         return _frames[index];
     }
+
+    /// <summary>A view on the capture's own buffer, or null where the driver does not allow it.</summary>
+    private ID3D11VideoProcessorInputView? DirectView(ID3D11Texture2D texture)
+    {
+        if (_directRefused)
+            return null;
+        if (_directViews.TryGetValue(texture.NativePointer, out var view))
+            return view;
+        try
+        {
+            // Windows recreates its buffers when the captured size changes: views on the old ones go.
+            if (_directViews.Count >= MaxDirectViews)
+                ClearDirectViews();
+            view = _videoDevice.CreateVideoProcessorInputView(texture, _enumerator!, InputViewDescription);
+            _directViews[texture.NativePointer] = view;
+            return view;
+        }
+        catch (SharpGen.Runtime.SharpGenException)
+        {
+            _directRefused = true;
+            return null;
+        }
+    }
+
+    private void ClearDirectViews()
+    {
+        foreach (var view in _directViews.Values)
+            view.Dispose();
+        _directViews.Clear();
+    }
+
+    /// <summary>The frame copied into a texture of our own, for drivers that refuse views on the capture's buffers.</summary>
+    private ID3D11VideoProcessorInputView CopyInput(ID3D11Texture2D bgra, int width, int height)
+    {
+        if (_input is null || _inputView is null)
+        {
+            _input = _device.Device.CreateTexture2D(new Texture2DDescription
+            {
+                Width = (uint)width,
+                Height = (uint)height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+            });
+            _inputView = _videoDevice.CreateVideoProcessorInputView(_input, _enumerator!, InputViewDescription);
+        }
+        _device.Context.CopyResource(_input, bgra);
+        return _inputView;
+    }
+
+    private static readonly VideoProcessorInputViewDescription InputViewDescription = new()
+    {
+        FourCC = 0,
+        ViewDimension = VideoProcessorInputViewDimension.Texture2D,
+        Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = 0 },
+    };
+
 
     internal static RawRect FitRect(int sourceWidth, int sourceHeight, int width, int height)
     {
@@ -226,6 +287,7 @@ internal sealed class GpuNv12Converter : INv12Converter
             texture?.Dispose();
         _inputView?.Dispose();
         _input?.Dispose();
+        ClearDirectViews();
         _processor?.Dispose();
         _enumerator?.Dispose();
         _videoContext.Dispose();

@@ -23,6 +23,31 @@ public static class VideoPacket
     public const byte KindCursor = 4;
     public const int HeaderSize = 10;
 
+    /// <summary>
+    /// An access unit in an array with <see cref="HeaderSize"/> free bytes in front, so <see cref="Encode(ReadOnlyMemory{byte}, long, VideoPacketFlags)"/>
+    /// writes the header there instead of copying the whole frame into a new packet.
+    /// </summary>
+    public static ReadOnlyMemory<byte> WithHeadroom(ReadOnlySpan<byte> accessUnit)
+    {
+        var buffer = new byte[HeaderSize + accessUnit.Length];
+        accessUnit.CopyTo(buffer.AsSpan(HeaderSize));
+        return buffer.AsMemory(HeaderSize);
+    }
+
+    /// <summary>The packet for an access unit; in place, without a copy, when it ends its array and has the header's room in front (<see cref="WithHeadroom"/>).</summary>
+    public static byte[] Encode(ReadOnlyMemory<byte> accessUnit, long presentationMicros, VideoPacketFlags flags)
+    {
+        if (System.Runtime.InteropServices.MemoryMarshal.TryGetArray(accessUnit, out var segment) && segment.Array is { } array
+            && segment.Offset == HeaderSize && segment.Offset + segment.Count == array.Length)
+        {
+            array[0] = KindVideo;
+            array[1] = (byte)flags;
+            BinaryPrimitives.WriteInt64BigEndian(array.AsSpan(2, 8), presentationMicros);
+            return array;
+        }
+        return Encode(accessUnit.Span, presentationMicros, flags);
+    }
+
     public static byte[] Encode(ReadOnlySpan<byte> accessUnit, long presentationMicros, VideoPacketFlags flags)
     {
         var packet = new byte[HeaderSize + accessUnit.Length];

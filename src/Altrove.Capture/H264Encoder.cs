@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Altrove.Capture.Native;
+using Altrove.Core.Protocol;
 using Altrove.Core.Streaming;
 using Altrove.Core.Video;
 using SharpGen.Runtime;
@@ -246,6 +247,24 @@ public sealed class H264Encoder : IDisposable
     /// encoder, where there is one, is too slow for this). Asked once: the answer does not change while Altrove runs.
     /// </summary>
     public static bool HasHardwareHevc => LazyHasHevc.Value;
+
+    /// <summary>
+    /// True when the PC has a hardware H.264 encoder. Without one every frame is encoded by the processor, which on a
+    /// weak PC does not keep up beyond 720p at 30 fps (MainViewModel starts there, ReceiverStream.FpsLimits caps at 60).
+    /// </summary>
+    public static bool HasHardwareH264 => LazyHasH264.Value;
+
+    private static readonly Lazy<bool> LazyHasH264 = new(() =>
+    {
+        try
+        {
+            return List().Any(c => c.IsHardware);
+        }
+        catch (Exception ex) when (ex is SharpGenException or COMException)
+        {
+            return false;
+        }
+    });
 
     private static readonly Lazy<bool> LazyHasHevc = new(() =>
     {
@@ -781,11 +800,14 @@ public sealed class H264Encoder : IDisposable
     {
         using var buffer = sample.ConvertToContiguousBuffer();
         buffer.Lock(out var pointer, out _, out var length);
-        byte[] data;
+        ReadOnlyMemory<byte> data;
         try
         {
-            data = new byte[length];
-            Marshal.Copy(pointer, data, 0, length);
+            // Room for the packet header in front: the sender writes it there instead of copying the frame again.
+            unsafe
+            {
+                data = VideoPacket.WithHeadroom(new ReadOnlySpan<byte>((void*)pointer, length));
+            }
         }
         finally
         {

@@ -149,6 +149,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         _receiverDrawsCursor = _settings.ReceiverDrawsCursor;
         Pairing = new PcPairing(_settings);
         _selectedReceiver = Receivers.FirstOrDefault(r => r.Id == _settings.LastReceiverId);
+        ApplyLightDefaults();
         LoadProfile(_settings.ProfileFor(_selectedReceiver?.Id));
 
         // A choice applies to the selected receiver, at once if it is streaming.
@@ -167,6 +168,25 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         _ = CheckForUpdatesInBackgroundAsync();
     }
 
+    /// <summary>
+    /// Once, at the first run: a PC whose graphics card cannot encode video (old or basic integrated graphics, a VM)
+    /// encodes on the processor, so new receivers start from 720p, 30 fps and 6 Mbit/s instead of the screen's size at
+    /// 60. Everything can still be raised by hand.
+    /// </summary>
+    private void ApplyLightDefaults()
+    {
+        if (_settings.EncoderChecked)
+            return;
+        _settings.EncoderChecked = true;
+        if (_settings.Profiles.Count == 0 && !H264Encoder.HasHardwareH264)
+        {
+            (_settings.MaxHeight, _settings.Fps, _settings.BitrateMbps) = (720, 30, 6);
+            _generalStatus = "Questo PC non ha un encoder video nella scheda grafica: Altrove parte da 720p a 30 fps per non " +
+                "pesare sul processore. Puoi alzarli tu.";
+        }
+        _settings.Save();
+    }
+
     private IEnumerable<ObservableObject> AllChoices() => ModeChoices.Cast<ObservableObject>().Concat(MonitorChoices)
         .Concat(ResolutionChoices).Concat(FpsChoices).Concat(BitrateChoices).Concat(CodecChoices).Concat(PositionChoices);
 
@@ -181,7 +201,31 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
     // ---- Addresses typed by hand: nothing announces them, so ask them ----
 
     private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan QuietProbeInterval = TimeSpan.FromSeconds(30);
     private readonly CancellationTokenSource _probing = new();
+    private CancellationTokenSource? _probeNap;
+    private bool _windowShown = true;
+
+    /// <summary>
+    /// The window is on screen (not hidden in the notification area nor minimised). While it is not and nothing streams,
+    /// nobody looks at the receivers list: discovery and the dots of typed addresses slow down, to spare weaker PCs.
+    /// </summary>
+    public void SetWindowShown(bool shown)
+    {
+        if (_windowShown == shown)
+            return;
+        _windowShown = shown;
+        UpdateQuiet();
+    }
+
+    private bool Quiet => !_windowShown && _streams.Count == 0;
+
+    private void UpdateQuiet()
+    {
+        _browser.Quiet = Quiet;
+        if (!Quiet)
+            _probeNap?.Cancel(); // the dots up to date as soon as the window shows
+    }
 
     /// <summary>Lights the dot of a typed address while something answers on its port, like a receiver found by itself.</summary>
     private async Task ProbeManualAddressesAsync(CancellationToken token)
@@ -194,13 +238,22 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
                 item.IsActive || await ReceiverProbe.IsReachableAsync(item.Host, item.Port, ReceiverProbe.DefaultTimeout, token)));
             for (var i = 0; i < items.Count; i++)
                 items[i].IsOnline = results[i];
+            using var nap = CancellationTokenSource.CreateLinkedTokenSource(token);
+            _probeNap = nap;
             try
             {
-                await Task.Delay(ProbeInterval, token);
+                await Task.Delay(Quiet ? QuietProbeInterval : ProbeInterval, nap.Token);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
             }
             catch (OperationCanceledException)
             {
                 return;
+            }
+            finally
+            {
+                _probeNap = null;
             }
         }
     }
@@ -666,6 +719,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
     {
         _settings.SoftwareEncoder = value;
         _settings.Save();
+        RefreshView(); // the software encoder stops at 60 fps (ReceiverStream.FpsLimits)
         RefreshAllStreams();
     }
 
@@ -938,6 +992,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         _generalError = false;
         var stream = new ReceiverStream(this, receiver, profile);
         _streams[receiver.Id] = stream;
+        UpdateQuiet();
         receiver.HasError = false;
         RefreshView();
         await stream.StartAsync();
@@ -987,6 +1042,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
     {
         if (_streams.TryGetValue(stream.Receiver.Id, out var current) && current == stream)
             _streams.Remove(stream.Receiver.Id);
+        UpdateQuiet();
         ApplyMic();
         RefreshView();
         OnPropertyChanged(nameof(CanRemoveSelected));

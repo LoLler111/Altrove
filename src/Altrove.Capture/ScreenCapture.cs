@@ -10,6 +10,40 @@ using WinRT;
 namespace Altrove.Capture;
 
 /// <summary>
+/// One frame from <see cref="ScreenCapture.FrameArrived"/>. Its texture is Windows' own buffer: valid while the frame
+/// is not disposed. The handler may <see cref="Keep"/> it (and dispose it later) instead of copying the picture; the
+/// capture then renders into the pool's other buffers.
+/// </summary>
+public sealed class CapturedFrame : IDisposable
+{
+    private Direct3D11CaptureFrame? _frame;
+
+    internal CapturedFrame(Direct3D11CaptureFrame frame, ID3D11Texture2D texture)
+    {
+        _frame = frame;
+        Texture = texture;
+        SystemTime = frame.SystemRelativeTime;
+    }
+
+    public ID3D11Texture2D Texture { get; }
+    public TimeSpan SystemTime { get; }
+    internal bool IsKept { get; private set; }
+
+    /// <summary>The handler takes the frame: the capture does not dispose it after the event.</summary>
+    public void Keep() => IsKept = true;
+
+    public void Dispose()
+    {
+        var frame = _frame;
+        _frame = null;
+        if (frame is null)
+            return;
+        Texture.Dispose();
+        frame.Dispose();
+    }
+}
+
+/// <summary>
 /// Captures one monitor with Windows.Graphics.Capture, mouse pointer included unless the receiver draws it itself.
 /// Each frame is handed out
 /// as a BGRA texture that is only valid during the callback.
@@ -42,7 +76,7 @@ public sealed class ScreenCapture : IDisposable
         }
         _item.Closed += OnItemClosed;
         _size = _item.Size;
-        _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device.WinRtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, _size);
+        _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device.WinRtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, PoolBuffers, _size);
         _pool.FrameArrived += OnFrameArrived;
         _session = CreateSession(includeCursor);
     }
@@ -75,11 +109,18 @@ public sealed class ScreenCapture : IDisposable
         }
     }
 
+    // One buffer for the frame the pacer holds back (kept instead of copied), one in the callback, one for Windows to
+    // render the next into.
+    private const int PoolBuffers = 3;
+
     public int Width => _size.Width;
     public int Height => _size.Height;
 
-    /// <summary>Raised on a capture thread with the new image; the texture must not be kept after returning.</summary>
-    public event Action<ID3D11Texture2D, TimeSpan>? FrameArrived;
+    /// <summary>
+    /// Raised on a capture thread with the new image. The frame is disposed after the event unless the handler called
+    /// <see cref="CapturedFrame.Keep"/>.
+    /// </summary>
+    public event Action<CapturedFrame>? FrameArrived;
 
     /// <summary>
     /// Raised when Windows stops the capture by itself: the monitor went away, or the desktop layout changed and its
@@ -129,33 +170,43 @@ public sealed class ScreenCapture : IDisposable
 
     private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args)
     {
-        using var frame = sender.TryGetNextFrame();
+        var frame = sender.TryGetNextFrame();
         if (frame is null)
             return;
-        lock (_lock)
+        CapturedFrame? captured = null;
+        try
         {
-            if (_disposed)
-                return;
-            var contentSize = frame.ContentSize;
-            if (contentSize.Width != _size.Width || contentSize.Height != _size.Height)
+            lock (_lock)
             {
-                _size = contentSize;
-                sender.Recreate(_device.WinRtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, contentSize);
-                SizeChanged?.Invoke(contentSize.Width, contentSize.Height);
-                return; // this frame still has the old size
-            }
+                if (_disposed)
+                    return;
+                var contentSize = frame.ContentSize;
+                if (contentSize.Width != _size.Width || contentSize.Height != _size.Height)
+                {
+                    _size = contentSize;
+                    sender.Recreate(_device.WinRtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, PoolBuffers, contentSize);
+                    SizeChanged?.Invoke(contentSize.Width, contentSize.Height);
+                    return; // this frame still has the old size
+                }
 
-            var surface = MarshalInterface<IDirect3DSurface>.FromManaged(frame.Surface);
-            try
-            {
-                var texturePointer = Interop.GetTextureFromSurface(surface);
-                using var texture = new ID3D11Texture2D(texturePointer);
-                FrameArrived?.Invoke(texture, frame.SystemRelativeTime);
+                var surface = MarshalInterface<IDirect3DSurface>.FromManaged(frame.Surface);
+                try
+                {
+                    captured = new CapturedFrame(frame, new ID3D11Texture2D(Interop.GetTextureFromSurface(surface)));
+                }
+                finally
+                {
+                    Marshal.Release(surface);
+                }
+                FrameArrived?.Invoke(captured);
             }
-            finally
-            {
-                Marshal.Release(surface);
-            }
+        }
+        finally
+        {
+            if (captured is null)
+                frame.Dispose();
+            else if (!captured.IsKept)
+                captured.Dispose();
         }
     }
 

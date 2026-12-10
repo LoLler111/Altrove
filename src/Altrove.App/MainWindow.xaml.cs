@@ -27,7 +27,12 @@ public partial class MainWindow : Window
         Application.Current.SessionEnding += (_, _) => _exiting = true;
         SingleInstance.OnShowRequested(() => Dispatcher.BeginInvoke(ShowFromTray));
         SourceInitialized += (_, _) => UseDarkTitleBar();
+        // Hidden in the notification area or minimised: the receivers list can be looked for less often.
+        IsVisibleChanged += (_, _) => _model.SetWindowShown(IsWindowShown);
+        StateChanged += (_, _) => _model.SetWindowShown(IsWindowShown);
     }
+
+    private bool IsWindowShown => IsVisible && WindowState != WindowState.Minimized;
 
     /// <summary>Back from the notification area (or Altrove opened again).</summary>
     private void ShowFromTray()

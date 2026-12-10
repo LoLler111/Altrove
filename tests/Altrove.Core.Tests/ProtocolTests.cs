@@ -59,6 +59,32 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void Video_packet_header_goes_in_place_when_there_is_room()
+    {
+        var unit = VideoPacket.WithHeadroom([0, 0, 0, 1, 0x65]);
+        var packet = VideoPacket.Encode(unit, 0x0102030405060708, VideoPacketFlags.Keyframe);
+        Assert.Equal(new byte[] { 1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 1, 0x65 }, packet);
+        Assert.True(System.Runtime.InteropServices.MemoryMarshal.TryGetArray(unit, out var segment));
+        Assert.Same(segment.Array, packet); // no copy
+        Assert.Equal(new byte[] { 0, 0, 0, 1, 0x65 }, unit.ToArray()); // the frame itself is untouched
+
+        // A frame without the room (or a slice of a bigger array) is copied as before.
+        byte[] bare = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 0, 0, 0, 1, 0x65, 7];
+        var copied = VideoPacket.Encode(bare.AsMemory(10, 5), 3, VideoPacketFlags.None);
+        Assert.NotSame(bare, copied);
+        Assert.Equal(new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0x65 }, copied);
+
+        // The parameter-set cache keeps the room when it puts SPS/PPS in front of an IDR.
+        var cache = new ParameterSetCache();
+        cache.Complete(new byte[] { 0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 4 });
+        var completed = cache.Complete(VideoPacket.WithHeadroom([0, 0, 0, 1, 0x65, 5]));
+        var completedPacket = VideoPacket.Encode(completed, 0, VideoPacketFlags.Keyframe);
+        Assert.True(System.Runtime.InteropServices.MemoryMarshal.TryGetArray(completed, out var completedSegment));
+        Assert.Same(completedSegment.Array, completedPacket);
+        Assert.Equal(completed.ToArray(), completedPacket[VideoPacket.HeaderSize..]);
+    }
+
+    [Fact]
     public void H264_finds_nal_units_with_both_start_code_lengths()
     {
         byte[] data = [0, 0, 0, 1, 0x67, 0xAA, 0, 0, 1, 0x68, 0xBB, 0, 0, 0, 1, 0x65, 0x88, 0x80];

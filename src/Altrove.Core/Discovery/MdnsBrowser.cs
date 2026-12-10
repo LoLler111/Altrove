@@ -38,6 +38,9 @@ public sealed class MdnsBrowser : IDisposable
     private static readonly TimeSpan AddressHold = TimeSpan.FromSeconds(7);
     private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ResponderMemory = TimeSpan.FromMinutes(1);
+    // While nobody looks at the list (Quiet): a question now and then, and the whole network rarely.
+    private static readonly TimeSpan QuietQueryInterval = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan QuietSweepInterval = TimeSpan.FromMinutes(5);
 
     private readonly string _service;
     private readonly TimeProvider _time;
@@ -51,6 +54,10 @@ public sealed class MdnsBrowser : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private DateTimeOffset _lastSweep = DateTimeOffset.MinValue;
     private Task? _loop;
+    private volatile bool _quiet;
+    private bool _wasQuiet;
+    private CancellationTokenSource? _nap;
+    private readonly Lock _napLock = new();
 
     /// <param name="multicast">False asks only directly, address by address: tries that path alone (altrove-cli discover --direct).</param>
     public MdnsBrowser(string serviceType = AltroveProtocol.ServiceType, TimeProvider? time = null, bool multicast = true)
@@ -78,6 +85,27 @@ public sealed class MdnsBrowser : IDisposable
 
     public void Start() => _loop ??= Task.Run(() => QueryLoopAsync(_stop.Token));
 
+    /// <summary>
+    /// Asks seldom while nobody looks at the list (window hidden, nothing streaming), to spare the network and the
+    /// CPU of a PC left on all day; back to normal at once, and with a question straight away, when set back to false.
+    /// Receivers are not dropped while quiet: answers come too rarely to tell who left.
+    /// </summary>
+    public bool Quiet
+    {
+        get => _quiet;
+        set
+        {
+            if (_quiet == value)
+                return;
+            _quiet = value;
+            if (!value)
+            {
+                lock (_napLock)
+                    _nap?.Cancel();
+            }
+        }
+    }
+
     private async Task QueryLoopAsync(CancellationToken token)
     {
         var id = (ushort)Random.Shared.Next(1, ushort.MaxValue);
@@ -91,23 +119,44 @@ public sealed class MdnsBrowser : IDisposable
                     await SendAsync(socket, query, MdnsGroup, token);
             }
             var now = _time.GetUtcNow();
-            if (now - _lastSweep >= SweepInterval)
+            var quiet = _quiet;
+            if (now - _lastSweep >= (quiet ? QuietSweepInterval : SweepInterval))
             {
                 _lastSweep = now;
                 await SweepAsync(query, token);
             }
             else
                 await AskRespondersAsync(query, now, token);
-            Expire();
-            try
-            {
-                await Task.Delay(QueryInterval, _time, token);
-            }
-            catch (OperationCanceledException)
-            {
+            // Just back from quiet: everything looks old until the answers to this round come in.
+            if (!quiet && !_wasQuiet)
+                Expire();
+            _wasQuiet = quiet;
+            if (!await NapAsync(quiet, token))
                 break;
-            }
         }
+    }
+
+    /// <summary>Waits until the next round, or less when <see cref="Quiet"/> goes off; false when stopping.</summary>
+    private async Task<bool> NapAsync(bool quiet, CancellationToken token)
+    {
+        using var nap = CancellationTokenSource.CreateLinkedTokenSource(token);
+        lock (_napLock)
+            _nap = nap;
+        try
+        {
+            // Quiet went off between the round and now: no wait.
+            if (!quiet || _quiet)
+                await Task.Delay(quiet ? QuietQueryInterval : QueryInterval, _time, nap.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            lock (_napLock)
+                _nap = null;
+        }
+        return !token.IsCancellationRequested;
     }
 
     private static async Task SendAsync(UdpClient socket, byte[] query, IPEndPoint target, CancellationToken token)

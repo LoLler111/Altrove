@@ -34,6 +34,8 @@ public sealed class AppSettings
     public bool LowLatency { get; set; }
     /// <summary>The note that X leaves Altrove in the notification area was shown once.</summary>
     public bool TrayHintShown { get; set; }
+    /// <summary>The first run checked for a hardware encoder (and, without one, started from 720p at 30 fps).</summary>
+    public bool EncoderChecked { get; set; }
     /// <summary>Receiver id → the token it gave when paired with its PIN.</summary>
     public Dictionary<string, string> PairingTokens { get; set; } = [];
 
