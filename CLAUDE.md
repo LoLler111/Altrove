@@ -118,6 +118,10 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   `MainViewModel.CheckTextFocus` chiede a UI Automation il fuoco (`TextFocusProbe`, regola in `Core/Input/TextFields`, testata)
   a 250 e 750 ms e manda `textInput`; Android apre `KeyboardBar` e la richiude solo se l'aveva aperta da sé (`ReceiverScreen`).
   Chrome accende il suo albero di accessibilità solo alla prima domanda: il primo tocco in una pagina può non bastare.
+  Dentro una VM (sessione avanzata di Hyper-V) o un Desktop remoto UI Automation vede solo la finestra del client: lì
+  (`TextFields.IsRemoteScreen`, per nome del processo: vmconnect, mstsc, msrdc, VirtualBox, VMware) conta come casella di
+  testo il cursore di testo sopra la finestra (`CursorTracker.TextCursorNow`: la I di Windows o un cursore con pixel che
+  invertono, come quello che il client crea per la I della VM). Va verificato sul fisso, anche con il tocco (non solo trackpad).
 - `ScreenVideoSource`: il fotogramma in conversione e lo smontaggio sono esclusivi (`_frameLock`).
 - Area di notifica: la X nasconde la finestra (`MainWindow.OnClosing`), si esce da `TrayIcon` → Esci (NotifyIcon di
   Windows Forms: `UseWindowsForms` solo per questo, senza i suoi using globali). `SingleInstance`: una seconda copia

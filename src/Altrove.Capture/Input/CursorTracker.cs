@@ -410,6 +410,52 @@ public sealed class CursorTracker : IDisposable
         }
     }
 
+    private static readonly object TextCursorsLock = new();
+    private static readonly Dictionary<IntPtr, bool> TextCursors = [];
+
+    /// <summary>
+    /// Whether the pointer is the text cursor now, and where its hotspot is (hidden or suppressed by a touch counts too:
+    /// Windows keeps the shape). The text cursor is Windows' own or any cursor with pixels that invert the screen, like
+    /// the one the Remote Desktop client makes for the text cursor of a Hyper-V virtual machine. Null if it cannot be read.
+    /// </summary>
+    public static (bool Text, int X, int Y)? TextCursorNow()
+    {
+        var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+        if (!GetCursorInfo(ref info))
+            return null;
+        if (info.Cursor == IntPtr.Zero)
+            return (false, info.Position.X, info.Position.Y);
+        bool text;
+        lock (TextCursorsLock)
+        {
+            if (!TextCursors.TryGetValue(info.Cursor, out text))
+            {
+                text = info.Cursor == LoadCursor(IntPtr.Zero, IdcIBeam) || Inverts(info.Cursor);
+                if (TextCursors.Count > 256)
+                    TextCursors.Clear(); // handles of cursors that were destroyed
+                TextCursors[info.Cursor] = text;
+            }
+        }
+        return (text, info.Position.X, info.Position.Y);
+    }
+
+    /// <summary>Some pixel of the cursor, drawn at its own size, inverts the screen.</summary>
+    private static bool Inverts(IntPtr cursor)
+    {
+        var (width, height, _, _, _) = Measure(cursor);
+        width = Math.Clamp(width, 1, MaxSize);
+        height = Math.Clamp(height, 1, MaxSize);
+        var onBlack = Render(cursor, width, height, 0, 0x00);
+        var onWhite = Render(cursor, width, height, 0, 0xFF);
+        if (onBlack is null || onWhite is null)
+            return false;
+        var rgba = CursorPixels.FromBlackAndWhite(onBlack, onWhite);
+        for (var i = 0; i < rgba.Length; i += 4)
+            if (CursorShape.IsInvert(rgba.AsSpan(i, 4)))
+                return true;
+        return false;
+    }
+
     /// <summary>The cursor Windows is showing now, drawn at the size it has on <paramref name="monitor"/> (for <c>altrove-cli cursor</c>).</summary>
     public static (CursorShape? Shape, int X, int Y, bool Visible) Current(MonitorInfo monitor)
     {
@@ -443,6 +489,7 @@ public sealed class CursorTracker : IDisposable
     private const int CursorShowing = 0x1;
     private const int CursorSuppressed = 0x2;
     private const uint DiNormal = 0x3;
+    private const int IdcIBeam = 32513;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Point
@@ -499,6 +546,9 @@ public sealed class CursorTracker : IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetCursorInfo(ref CursorInfo info);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr LoadCursor(IntPtr instance, int name);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetIconInfo(IntPtr icon, out IconInfo info);

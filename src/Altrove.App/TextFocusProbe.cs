@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
 using Altrove.Capture;
+using Altrove.Capture.Input;
 using Altrove.Core.Input;
 
 namespace Altrove.App;
@@ -27,11 +28,33 @@ internal static class TextFocusProbe
             bool? readOnly = element.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern)
                 ? ((ValuePattern)pattern).Current.IsReadOnly
                 : null;
-            return TextFields.IsEditable(info.ControlType.Id, readOnly, info.ClassName, info.IsEnabled);
+            if (TextFields.IsEditable(info.ControlType.Id, readOnly, info.ClassName, info.IsEnabled))
+                return true;
+            // A virtual machine's window (Hyper-V's enhanced session) or a remote desktop: its fields are not in UI
+            // Automation, but the other computer shows the text cursor over them.
+            var process = ProcessName(info.ProcessId);
+            if (!TextFields.IsRemoteScreen(process))
+                return false;
+            var cursor = CursorTracker.TextCursorNow();
+            var over = cursor is { Text: true } c && bounds.Contains(c.X + 0.5, c.Y + 0.5);
+            return TextFields.TakesText(false, process, over);
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or COMException or InvalidOperationException or ArgumentException)
         {
             return false; // the element went away, or the app does not answer
+        }
+    }
+
+    private static string? ProcessName(int processId)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(processId);
+            return process.ProcessName;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return null; // it ended
         }
     }
 }

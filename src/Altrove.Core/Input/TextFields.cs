@@ -3,6 +3,8 @@ namespace Altrove.Core.Input;
 /// <summary>
 /// Whether a focused UI Automation element takes typed text: the receiver opens its keyboard for these. Read-only
 /// fields do not count, nor a web page itself (a document whose value, the address, is read-only).
+/// A virtual machine or remote desktop window (Hyper-V's enhanced session, Remote Desktop) is one picture for UI
+/// Automation: what has the focus inside it cannot be read, so there the pointer tells instead (the text cursor over it).
 /// </summary>
 public static class TextFields
 {
@@ -30,4 +32,27 @@ public static class TextFields
             _ => false,
         };
     }
+
+    // Processes whose window shows another computer's screen (lower case, without .exe).
+    private static readonly HashSet<string> RemoteScreens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "vmconnect",    // Hyper-V
+        "mstsc",        // Remote Desktop Connection
+        "msrdc",        // Remote Desktop client of Windows App / Azure Virtual Desktop
+        "virtualboxvm", // VirtualBox
+        "vmware",       // VMware Workstation
+        "vmplayer",     // VMware Player
+    };
+
+    /// <summary>The process shows another computer's screen, whose fields UI Automation cannot see.</summary>
+    public static bool IsRemoteScreen(string? processName) =>
+        processName is { Length: > 0 } name && RemoteScreens.Contains(name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name);
+
+    /// <summary>
+    /// The tap landed in a text field: an editable element, or, in a remote screen, the text cursor shown over it
+    /// (the other computer shows it over its text fields).
+    /// </summary>
+    /// <param name="textCursorOver">The pointer is the text cursor and its hotspot is over the focused element.</param>
+    public static bool TakesText(bool editable, string? processName, bool textCursorOver) =>
+        editable || IsRemoteScreen(processName) && textCursorOver;
 }
