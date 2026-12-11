@@ -74,7 +74,7 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   `ScreenCapture.SetIncludeCursor` riavvia la sessione di cattura, se no il puntatore restava nell'ultimo fotogramma).
   Solo quelli in bianco e nero, però: un cursore *a colori* con pixel che invertono (la I del testo nella sessione avanzata
   di Hyper-V, creata dal client di Desktop remoto) WGC non lo disegnava e spariva sopra le caselle di testo; ora lo disegna
-  il ricevitore, nero con contorno bianco (`CursorPixels.OutlineInverted`, testato; `CursorTracker.Draw`). Va verificato sul fisso.
+  il ricevitore, nero con contorno bianco (`CursorPixels.OutlineInverted`, testato; `CursorTracker.Draw`). Verificato sul fisso (0.8.6).
   Android: `receiver/RemoteCursor.kt` (testato) e `ui/CursorOverlay.kt` sopra il video, sul tablet e sulla TV.
   Va verificato sul fisso: che il monitor virtuale (cursore software del driver) non lo metta comunque nell'immagine, e che la
   misura coincida (`altrove-cli cursor` salva le forme in PNG; `altrove-cli send … --cursor`).
@@ -121,7 +121,7 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   Dentro una VM (sessione avanzata di Hyper-V) o un Desktop remoto UI Automation vede solo la finestra del client: lì
   (`TextFields.IsRemoteScreen`, per nome del processo: vmconnect, mstsc, msrdc, VirtualBox, VMware) conta come casella di
   testo il cursore di testo sopra la finestra (`CursorTracker.TextCursorNow`: la I di Windows o un cursore con pixel che
-  invertono, come quello che il client crea per la I della VM). Va verificato sul fisso, anche con il tocco (non solo trackpad).
+  invertono, come quello che il client crea per la I della VM). Verificato sul fisso (0.8.6) con il tocco e con il trackpad.
 - `ScreenVideoSource`: il fotogramma in conversione e lo smontaggio sono esclusivi (`_frameLock`).
 - Area di notifica: la X nasconde la finestra (`MainWindow.OnClosing`), si esce da `TrayIcon` → Esci (NotifyIcon di
   Windows Forms: `UseWindowsForms` solo per questo, senza i suoi using globali). `SingleInstance`: una seconda copia
