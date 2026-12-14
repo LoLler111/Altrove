@@ -5,7 +5,7 @@ namespace Altrove.Core.Video;
 /// <summary>
 /// The resolutions a receiver can choose from (docs/PROTOCOLLO.md, <c>choices.resolutions</c>), and the size each
 /// one gives. A choice is keyed by its resulting height, so asking for <c>maxHeight</c> = that height gives
-/// exactly that size again. Receiver sizes and decoder limits are in landscape.
+/// exactly that size again (in Estendi standing up, by its short side). Receiver sizes and decoder limits are in landscape.
 /// </summary>
 public static class ResolutionPlanner
 {
@@ -43,8 +43,18 @@ public static class ResolutionPlanner
 
     // ---- Estendi: a virtual monitor shaped like the receiver, bigger than it too ----
 
-    /// <summary>Virtual monitor size for <paramref name="chosenHeight"/>; 0 means the receiver's own screen.</summary>
-    public static (int Width, int Height) ExtendSize(int displayWidth, int displayHeight, int maxWidth, int maxHeight, int chosenHeight)
+    /// <summary>
+    /// Virtual monitor size for <paramref name="chosenHeight"/>; 0 means the receiver's own screen. In
+    /// <paramref name="portrait"/> the same size stands up: the choice is still keyed by its short side.
+    /// </summary>
+    public static (int Width, int Height) ExtendSize(int displayWidth, int displayHeight, int maxWidth, int maxHeight, int chosenHeight,
+        bool portrait = false)
+    {
+        var (width, height) = ExtendLandscape(displayWidth, displayHeight, maxWidth, maxHeight, chosenHeight);
+        return portrait ? (height, width) : (width, height);
+    }
+
+    private static (int Width, int Height) ExtendLandscape(int displayWidth, int displayHeight, int maxWidth, int maxHeight, int chosenHeight)
     {
         var (longSide, shortSide) = Landscape(displayWidth, displayHeight);
         if (longSide <= 0 || shortSide <= 0)
@@ -60,11 +70,16 @@ public static class ResolutionPlanner
         return (width & ~1, height & ~1);
     }
 
-    public static IReadOnlyList<ResolutionChoice> Extend(int displayWidth, int displayHeight, int maxWidth, int maxHeight)
+    /// <summary>
+    /// The sizes Estendi offers. In <paramref name="portrait"/> each one stands up (1080×1920 for 1920×1080) and keeps
+    /// the landscape one's key, its short side: "1080p" stays 1080p whichever way it stands.
+    /// </summary>
+    public static IReadOnlyList<ResolutionChoice> Extend(int displayWidth, int displayHeight, int maxWidth, int maxHeight, bool portrait = false)
     {
-        var recommended = ExtendSize(displayWidth, displayHeight, maxWidth, maxHeight, 0);
+        var recommended = ExtendLandscape(displayWidth, displayHeight, maxWidth, maxHeight, 0);
         var heights = StandardHeights.Append(recommended.Height);
-        return Choices(heights.Select(h => ExtendSize(displayWidth, displayHeight, maxWidth, maxHeight, h)), recommended);
+        var choices = Choices(heights.Select(h => ExtendLandscape(displayWidth, displayHeight, maxWidth, maxHeight, h)), recommended);
+        return portrait ? choices.Select(c => c with { Width = c.Height, Height = c.Width }).ToList() : choices;
     }
 
     // ---- shared ----

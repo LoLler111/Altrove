@@ -143,6 +143,23 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void Orientation_fields_round_trip_and_stay_out_when_unset()
+    {
+        var configure = new ConfigureMessage(Orientation: MonitorOrientations.Portrait);
+        Assert.Equal("{\"type\":\"configure\",\"orientation\":\"portrait\"}", configure.ToJson());
+        Assert.Equal(configure, ControlMessage.Parse(configure.ToJson()));
+        Assert.DoesNotContain("orientation", new ConfigureMessage(Position: MonitorPositions.Left).ToJson());
+
+        var choices = new SettingsChoices([StreamModes.Extend], [], [0], [60], [12000], Orientations: MonitorOrientations.All);
+        var json = new SettingsMessage(StreamModes.Extend, null, 1080, 60, 12000, choices, Orientation: MonitorOrientations.Portrait).ToJson();
+        Assert.Contains("\"orientation\":\"portrait\"", json);
+        Assert.Contains("\"orientations\":[\"landscape\",\"portrait\"]", json);
+        var settings = Assert.IsType<SettingsMessage>(ControlMessage.Parse(json));
+        Assert.Equal(MonitorOrientations.Portrait, settings.Orientation);
+        Assert.Equal(["landscape", "portrait"], settings.Choices.Orientations!);
+    }
+
+    [Fact]
     public void Hevc_labels_keyframes_and_parameter_sets_by_its_two_byte_headers()
     {
         // VPS (32), SPS (33), PPS (34), IDR_W_RADL (19): the type is bits 1–6 of the first header byte.

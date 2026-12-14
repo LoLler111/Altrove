@@ -56,4 +56,20 @@ public class ResolutionPlannerTests
         Assert.Equal((1920, 1200), ResolutionPlanner.ExtendSize(1920, 1200, 3840, 2160, 0));
         Assert.Equal((1920, 864), ResolutionPlanner.ExtendSize(2400, 1080, 1920, 1080, 0)); // phone wider than the decoder
     }
+
+    [Fact]
+    public void Portrait_extend_stands_the_same_sizes_up_and_keeps_their_keys()
+    {
+        // A Tab A (1200×1920 held upright or not: the stream's orientation is its own choice).
+        var landscape = ResolutionPlanner.Extend(1920, 1200, 3840, 2160);
+        var portrait = ResolutionPlanner.Extend(1920, 1200, 3840, 2160, portrait: true);
+        Assert.Equal(landscape.Select(c => (c.MaxHeight, c.Height, c.Width, c.Recommended)),
+            portrait.Select(c => (c.MaxHeight, c.Width, c.Height, c.Recommended)));
+        var recommended = Assert.Single(portrait, c => c.Recommended);
+        Assert.Equal((1200, 1920, 1200), (recommended.Width, recommended.Height, recommended.MaxHeight));
+        Assert.All(portrait, c => Assert.True(c.Height > c.Width));
+        foreach (var c in portrait)
+            Assert.Equal((c.Width, c.Height), ResolutionPlanner.ExtendSize(1920, 1200, 3840, 2160, c.MaxHeight, portrait: true));
+        Assert.Equal((1080, 1920), ResolutionPlanner.ExtendSize(1920, 1080, 1920, 1080, 0, portrait: true));
+    }
 }

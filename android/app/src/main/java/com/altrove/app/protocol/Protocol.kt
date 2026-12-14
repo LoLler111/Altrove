@@ -141,6 +141,15 @@ object MonitorPositions {
 }
 
 /**
+ * Estendi's virtual monitor lying or standing (from 0.8.7): a choice of the stream, not of how this device is held.
+ * A portrait monitor on a tablet held in landscape shows with black bars, and fills it once the tablet is turned.
+ */
+object MonitorOrientations {
+    const val LANDSCAPE = "landscape"
+    const val PORTRAIT = "portrait"
+}
+
+/**
  * The PC's pointer moved, changed or hid: [shape] names a [CursorShape] sent before, [x]/[y] are where its hotspot is
  * on the picture (0 to 1, outside when it is on another screen of the PC), [visible] false when Windows hides it.
  */
@@ -243,6 +252,8 @@ data class SettingsChoices(
     val codecs: List<String>? = null,
     /** From 0.8, only in extend: where the virtual monitor can go ([MonitorPositions]). */
     val positions: List<String>? = null,
+    /** From 0.8.7, only in extend: [MonitorOrientations] the virtual monitor can have. */
+    val orientations: List<String>? = null,
 )
 
 /** A resolution the sender offers: [maxHeight] is what to ask for, [width]×[height] what arrives. */
@@ -270,6 +281,8 @@ data class StreamSettings(
     val codec: String? = null,
     /** From 0.8, in extend: where the virtual monitor is. */
     val position: String? = null,
+    /** From 0.8.7, in extend: whether the virtual monitor lies or stands ([MonitorOrientations]). */
+    val orientation: String? = null,
 ) : ControlMessage()
 
 /** A request to change some settings; null fields stay as they are. */
@@ -287,6 +300,7 @@ data class Configure(
     val lowLatency: Boolean? = null,
     val codec: String? = null,
     val position: String? = null,
+    val orientation: String? = null,
 ) : ControlMessage()
 
 /** One finger, at a position on the streamed image from 0 to 1. */

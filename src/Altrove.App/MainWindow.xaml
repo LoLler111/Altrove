@@ -165,6 +165,11 @@
                                           ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
                             <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,4,0,0"
                                        Text="Il ricevitore diventa un nuovo monitor accanto allo schermo principale, della stessa misura del suo schermo: trascinaci le finestre. Sparisce quando fermi la trasmissione." />
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="ORIENTAMENTO DEL NUOVO SCHERMO" Margin="0,12,0,8" />
+                            <ItemsControl ItemsSource="{Binding OrientationChoices}" Tag="orientation"
+                                          ItemTemplate="{StaticResource ChipTemplate}" ItemsPanel="{StaticResource WrapPanel}" />
+                            <TextBlock FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Text="Verticale mette in piedi il nuovo schermo (per esempio 1080×1920), comunque tu tenga il ricevitore: con il ricevitore in orizzontale si vede con le bande nere ai lati, giralo e lo riempie." />
                         </StackPanel>
                         <TextBlock Style="{StaticResource SectionTitle}" Text="RISOLUZIONE" Margin="0,12,0,8" />
                         <ItemsControl ItemsSource="{Binding ResolutionChoices}" Tag="resolution"

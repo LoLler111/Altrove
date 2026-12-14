@@ -99,6 +99,18 @@ public static class MonitorPositions
     public static IReadOnlyList<string> All { get; } = [Right, Left, Above, Below];
 }
 
+/// <summary>
+/// Estendi's virtual monitor lying or standing (from 0.8.7): a choice of the stream, not of how the receiver is held.
+/// A portrait monitor on a tablet held in landscape shows with black bars, and fills it once the tablet is turned.
+/// </summary>
+public static class MonitorOrientations
+{
+    public const string Landscape = "landscape";
+    public const string Portrait = "portrait";
+
+    public static IReadOnlyList<string> All { get; } = [Landscape, Portrait];
+}
+
 /// <summary>Optional abilities a peer lists in its hello (docs/PROTOCOLLO.md, "features").</summary>
 public static class Features
 {
@@ -232,7 +244,8 @@ public sealed record SettingsChoices(
     IReadOnlyList<ResolutionChoice>? Resolutions = null,
     IReadOnlyList<int>? Scales = null,
     IReadOnlyList<string>? Codecs = null,
-    IReadOnlyList<string>? Positions = null);
+    IReadOnlyList<string>? Positions = null,
+    IReadOnlyList<string>? Orientations = null);
 
 /// <summary>One resolution the receiver may pick: what <c>MaxHeight</c> gives in the current mode, <c>Width</c>×<c>Height</c>.</summary>
 public sealed record ResolutionChoice(int MaxHeight, int Width, int Height, bool Recommended);
@@ -252,7 +265,8 @@ public sealed record SettingsMessage(
     bool? Mic = null,
     bool? LowLatency = null,
     string? Codec = null,
-    string? Position = null) : ControlMessage;
+    string? Position = null,
+    string? Orientation = null) : ControlMessage;
 
 /// <summary>A receiver's request to change some settings; null fields stay as they are.</summary>
 public sealed record ConfigureMessage(
@@ -266,7 +280,8 @@ public sealed record ConfigureMessage(
     bool? Mic = null,
     bool? LowLatency = null,
     string? Codec = null,
-    string? Position = null) : ControlMessage;
+    string? Position = null,
+    string? Orientation = null) : ControlMessage;
 
 /// <summary>One finger on the receiver's screen, at a position on the streamed image from 0 to 1.</summary>
 public sealed record TouchPointer(int Id, double X, double Y, string State);

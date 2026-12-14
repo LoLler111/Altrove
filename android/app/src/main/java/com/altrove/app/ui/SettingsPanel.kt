@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.altrove.app.protocol.Configure
 import com.altrove.app.protocol.Features
+import com.altrove.app.protocol.MonitorOrientations
 import com.altrove.app.protocol.MonitorPositions
 import com.altrove.app.protocol.StreamModes
 import com.altrove.app.protocol.VideoCodecs
@@ -137,6 +138,15 @@ fun SettingsPanel(
                 Section("POSIZIONE DI QUESTO SCHERMO")
                 Chips(positions, current.position, enabled, ::positionLabel) { receiver.configure(Configure(position = it)) }
                 Note("Dove sta questo schermo rispetto a quelli del PC: il mouse ci passa da quel lato.")
+            }
+            val orientations = current.choices.orientations.orEmpty()
+            if (current.mode == StreamModes.EXTEND && orientations.size > 1) {
+                Section("ORIENTAMENTO")
+                Chips(orientations, current.orientation, enabled, ::orientationLabel) { receiver.configure(Configure(orientation = it)) }
+                Note(
+                    "Come il PC vede questo schermo, comunque tu tenga il dispositivo: se non coincide restano le bande nere, " +
+                        "girando il dispositivo lo riempie.",
+                )
             }
             if (current.mode == StreamModes.MIRROR && current.choices.screens.size > 1) {
                 Section("SCHERMO DA DUPLICARE")
@@ -338,6 +348,11 @@ private fun positionLabel(position: String) = when (position) {
     MonitorPositions.ABOVE -> "Sopra"
     MonitorPositions.BELOW -> "Sotto"
     else -> "A destra"
+}
+
+private fun orientationLabel(orientation: String) = when (orientation) {
+    MonitorOrientations.PORTRAIT -> "Verticale"
+    else -> "Orizzontale"
 }
 
 private fun modeLabel(mode: String) = when (mode) {

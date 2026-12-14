@@ -225,6 +225,12 @@ qualcosa cambia.
   se il PC ha un encoder HEVC e il ricevitore lo decodifica).
 - `position` e `choices.positions` (dalla 0.8): dove sta lo schermo virtuale rispetto agli schermi del PC: `right`, `left`,
   `above`, `below`. Solo in `extend`; in `mirror` `positions` è vuoto e `position` manca.
+- `orientation` e `choices.orientations` (dalla 0.8.7): lo schermo virtuale sdraiato (`landscape`) o in piedi (`portrait`).
+  È una scelta del flusso, non di come è tenuto il ricevitore: in `portrait` ogni risoluzione di `choices.resolutions`
+  arriva girata (1080×1920 invece di 1920×1080) con lo stesso `maxHeight`, cioè il lato corto. Il ricevitore mostra
+  l'immagine intera comunque sia girato, con le bande nere se le forme non coincidono. Solo in `extend`; in `mirror`
+  manca, e l'immagine ha la forma dello schermo duplicato (se lo si gira in Windows durante la trasmissione arriva
+  un nuovo `start` con la misura nuova).
 
 ### `configure` — ricevitore → trasmettitore (funzione `configure`)
 ```json
@@ -232,7 +238,7 @@ qualcosa cambia.
 ```
 Solo i campi da cambiare, fra `mode`, `screen`, `maxHeight`, `fps`, `bitrateKbps`, `scale`, con valori presi da
 `choices`, dalla 0.7 `lowLatency` (`true`/`false`, solo se `settings` lo contiene) e dalla 0.8 `codec` e `position`
-(da `choices.codecs` e `choices.positions`). Il trasmettitore Windows ricorda le scelte per ogni ricevitore (chiave: il suo `id`):
+(da `choices.codecs` e `choices.positions`), dalla 0.8.7 `orientation` (da `choices.orientations`). Il trasmettitore Windows ricorda le scelte per ogni ricevitore (chiave: il suo `id`):
 la volta dopo quel ricevitore riparte con le sue. Il trasmettitore applica senza chiudere la connessione: manda un nuovo `start` (il
 ricevitore fa ripartire il decoder) e un nuovo `settings`. Se non può, rimanda il `settings` di prima
 con un `notice`.

@@ -19,6 +19,7 @@ public sealed class AppSettings
     public string Mode { get; set; } = "mirror";
     public string Codec { get; set; } = "h264";
     public string Position { get; set; } = "right";
+    public string Orientation { get; set; } = "landscape";
     /// <summary>Receiver id → how Altrove streams to it.</summary>
     public Dictionary<string, ReceiverProfile> Profiles { get; set; } = [];
     /// <summary>A receiver that can draw the PC's pointer itself: it moves without waiting for the video.</summary>
@@ -43,7 +44,7 @@ public sealed class AppSettings
     public ReceiverProfile ProfileFor(string? receiverId) =>
         receiverId is not null && Profiles.TryGetValue(receiverId, out var profile)
             ? profile
-            : new ReceiverProfile(Mode, LastMonitor, MaxHeight, Fps, BitrateMbps, Codec, Position, ExtendScale);
+            : new ReceiverProfile(Mode, LastMonitor, MaxHeight, Fps, BitrateMbps, Codec, Position, ExtendScale, Orientation);
 
     /// <summary>Remembers a receiver's profile, and makes it the starting point for receivers to come.</summary>
     public void Remember(string? receiverId, ReceiverProfile profile)
@@ -53,8 +54,9 @@ public sealed class AppSettings
             Profiles[receiverId] = profile;
             LastReceiverId = receiverId;
         }
-        (Mode, LastMonitor, MaxHeight, Fps, BitrateMbps, Codec, Position, ExtendScale) =
-            (profile.Mode, profile.Monitor ?? LastMonitor, profile.MaxHeight, profile.Fps, profile.BitrateMbps, profile.Codec, profile.Position, profile.Scale);
+        (Mode, LastMonitor, MaxHeight, Fps, BitrateMbps, Codec, Position, ExtendScale, Orientation) =
+            (profile.Mode, profile.Monitor ?? LastMonitor, profile.MaxHeight, profile.Fps, profile.BitrateMbps, profile.Codec, profile.Position,
+                profile.Scale, profile.Orientation);
         Save();
     }
 

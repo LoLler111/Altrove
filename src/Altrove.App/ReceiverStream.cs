@@ -360,8 +360,12 @@ internal sealed class ReceiverStream
     {
         var (w, h, maxW, maxH) = ReceiverLimits(session);
         if (Profile.IsExtend)
-            return ResolutionPlanner.Extend(w, h, maxW, maxH);
-        var (screenWidth, screenHeight) = ScreenToDuplicate() is { } screen ? (screen.Width, screen.Height) : (w, h);
+            return ResolutionPlanner.Extend(w, h, maxW, maxH, Profile.IsPortrait);
+        // As Windows lists it now: the host's list stays as it was while streaming, and the screen may have been turned.
+        var screen = ScreenToDuplicate() is { } listed
+            ? Monitors.List().FirstOrDefault(m => m.DeviceName.Equals(listed.DeviceName, StringComparison.OrdinalIgnoreCase)) ?? listed
+            : null;
+        var (screenWidth, screenHeight) = screen is not null ? (screen.Width, screen.Height) : (w, h);
         return ResolutionPlanner.Mirror(screenWidth, screenHeight, maxW, maxH, w, h);
     }
 
@@ -446,14 +450,15 @@ internal sealed class ReceiverStream
                 // A new monitor exactly the receiver's shape, streamed 1:1: no scaling, no black bars.
                 Say($"Creo lo schermo virtuale per {_name}…");
                 var (w, h, maxW, maxH) = ReceiverLimits(session);
-                var size = ResolutionPlanner.ExtendSize(w, h, maxW, maxH, profile.MaxHeight);
+                var size = ResolutionPlanner.ExtendSize(w, h, maxW, maxH, profile.MaxHeight, profile.IsPortrait);
                 // At the primary screen's refresh rate, not the stream's: see VirtualMonitor.MatchingRefreshRate.
                 var refresh = VirtualMonitor.MatchingRefreshRate();
                 var mode = new DisplayMode(size.Width, size.Height, refresh);
-                // Every size this receiver can pick, so the driver already offers the next change of resolution
-                // (a change of frame rate needs no other mode).
-                var sizes = _host.Heights.Select(height => ResolutionPlanner.ExtendSize(w, h, maxW, maxH, height))
-                    .Concat(ResolutionPlanner.Extend(w, h, maxW, maxH).Select(r => (r.Width, r.Height)));
+                // Every size this receiver can pick, lying and standing, so the driver already offers the next change
+                // of resolution or orientation (a change of frame rate needs no other mode).
+                var sizes = new[] { false, true }.SelectMany(portrait =>
+                    _host.Heights.Select(height => ResolutionPlanner.ExtendSize(w, h, maxW, maxH, height, portrait))
+                        .Concat(ResolutionPlanner.Extend(w, h, maxW, maxH, portrait).Select(r => (r.Width, r.Height))));
                 OfferedModes = sizes.Select(s => new DisplayMode(s.Width, s.Height, refresh)).Append(mode).Distinct().ToList();
                 VirtualMode = mode;
                 target = await _host.AttachVirtualAsync(this, mode, token);
@@ -507,12 +512,43 @@ internal sealed class ReceiverStream
         if (fresh is null || fresh == target)
             return;
         Target = fresh;
+        // Duplica of a screen turned (or set to another resolution) in Windows: the stream takes its new shape.
+        if (!Profile.IsExtend && (fresh.Width != target.Width || fresh.Height != target.Height))
+        {
+            _ = FollowScreenSizeAsync(source, fresh);
+            return;
+        }
         if (fresh.Left != target.Left || fresh.Top != target.Top || fresh.Width != target.Width || fresh.Height != target.Height)
         {
             _touch?.SetTarget(fresh);
             _mouse?.SetTarget(fresh, bringCursor: false);
         }
         _cursor?.SetMonitor(fresh);
+    }
+
+    /// <summary>
+    /// The duplicated screen changed size: turned upright or back in Windows' settings, or another resolution. The
+    /// picture starts again at the new size (the encoder's is fixed), on the same connection.
+    /// </summary>
+    private async Task FollowScreenSizeAsync(ScreenVideoSource source, MonitorInfo screen)
+    {
+        await _reconfiguring.WaitAsync();
+        try
+        {
+            if (_ended || _source != source || Session is not { } session || State != SessionState.Streaming)
+                return;
+            App.Log($"{screen.DeviceName} ora è {screen.Width}×{screen.Height}: riavvio l'immagine per {_name}.");
+            await StartPictureAsync(session, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"Immagine per {_name} non riavviata dopo il cambio dello schermo: {ex}");
+            await StopAsync($"L'immagine per {_name} si è fermata: {ex.Message}", error: true);
+        }
+        finally
+        {
+            _reconfiguring.Release();
+        }
     }
 
     private DateTime _lastPictureRestart = DateTime.MinValue;
@@ -742,6 +778,8 @@ internal sealed class ReceiverStream
                 profile = profile with { Codec = request.Codec };
             if (request.Position is { } position && MonitorPositions.All.Contains(position))
                 profile = profile with { Position = position };
+            if (request.Orientation is { } orientation && MonitorOrientations.All.Contains(orientation))
+                profile = profile with { Orientation = orientation };
 
             // The scale changes the virtual monitor in place: no new stream.
             if (request.Scale is { } percent && profile.IsExtend && Target is { IsVirtual: true } virtualMonitor)
@@ -855,7 +893,8 @@ internal sealed class ReceiverStream
                 resolutions,
                 scales,
                 codecs,
-                Profile.IsExtend ? MonitorPositions.All : null),
+                Profile.IsExtend ? MonitorPositions.All : null,
+                Profile.IsExtend ? MonitorOrientations.All : null),
             notice,
             scale,
             AudioHub.CodecFor(session) is null ? null : session is not null && _host.Audio.Has(session),
@@ -863,7 +902,8 @@ internal sealed class ReceiverStream
             UsbIpSetup.IsInstalled ? _host.Mic.IsRunning : null,
             _host.LowLatency,
             codecs.Contains(Profile.Codec) ? Profile.Codec : VideoCodecs.H264,
-            Profile.IsExtend ? Profile.Position : null);
+            Profile.IsExtend ? Profile.Position : null,
+            Profile.IsExtend ? Profile.Orientation : null);
     }
 
     // ---- Input from the receiver ----

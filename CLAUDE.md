@@ -60,6 +60,14 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   I monitor virtuali hanno la frequenza dello schermo principale (`VirtualMonitor.MatchingRefreshRate`, 60–240 Hz), non gli
   fps del flusso: a 30 Hz accanto a un 144 Hz le finestre trascinate sui virtuali scattavano anche sul PC (Windows
   compone male schermi a frequenze diverse); i fotogrammi in più li scarta il pacer. Va verificato sul fisso.
+- Orientamento (dalla 0.8.7): il tablet e il flusso sono indipendenti. Android mostra sempre l'immagine intera
+  (bande nere se le forme non coincidono) e non dice al PC come è girato. In Estendi il profilo ha `Orientation`
+  (`orientation` in `configure`/`settings`, scelta «Orizzontale/Verticale» sul PC e nel pannello): in verticale
+  `ResolutionPlanner.ExtendSize`/`Extend` girano la stessa misura (1080×1920), la chiave resta il lato corto, e
+  `vdd_settings.xml` ha già le modalità nei due versi (cambiare orientamento non ricarica il driver). Va verificato sul
+  fisso che il driver accetti le modalità verticali e che i decoder Android le decodifichino (`maxWidth`/`maxHeight` sono
+  in orizzontale). In Duplica l'immagine ha la forma dello schermo; se lo si gira (o cambia risoluzione) in trasmissione,
+  `ReceiverStream.OnDesktopChanged` → `FollowScreenSizeAsync` fa ripartire l'immagine alla misura nuova.
 - Fps per ricevitore (dalla 0.8.2): 30, 60, 90, 120. `ReceiverStream.FpsLimits` toglie quelli oltre il `refreshRate` del
   ricevitore (Android manda la frequenza più alta del suo schermo, `MainActivity.displayInfo`) e oltre lo schermo trasmesso
   (duplicato, o in Estendi il virtuale = principale); `StreamFps` trasmette il più alto non oltre quello scelto, il profilo

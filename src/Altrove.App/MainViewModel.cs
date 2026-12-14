@@ -140,6 +140,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
 
         foreach (var position in MonitorPositions.All)
             PositionChoices.Add(new Choice<string> { Label = PositionLabel(position), Value = position });
+        OrientationChoices.Add(new Choice<string> { Label = "Orizzontale", Value = MonitorOrientations.Landscape });
+        OrientationChoices.Add(new Choice<string> { Label = "Verticale", Value = MonitorOrientations.Portrait });
 
         _softwareEncoder = _settings.SoftwareEncoder;
         _allowTouch = _settings.AllowTouch;
@@ -189,7 +191,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
     }
 
     private IEnumerable<ObservableObject> AllChoices() => ModeChoices.Cast<ObservableObject>().Concat(MonitorChoices)
-        .Concat(ResolutionChoices).Concat(FpsChoices).Concat(BitrateChoices).Concat(CodecChoices).Concat(PositionChoices);
+        .Concat(ResolutionChoices).Concat(FpsChoices).Concat(BitrateChoices).Concat(CodecChoices).Concat(PositionChoices).Concat(OrientationChoices);
 
     private static string PositionLabel(string position) => position switch
     {
@@ -386,6 +388,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
             Select(BitrateChoices, BitrateChoices.FirstOrDefault(c => c.Value == profile.BitrateMbps) ?? BitrateChoices[1]);
             Select(CodecChoices, CodecChoices.FirstOrDefault(c => c.Value == profile.Codec && c.IsAvailable) ?? CodecChoices[0]);
             Select(PositionChoices, PositionChoices.FirstOrDefault(c => c.Value == profile.Position) ?? PositionChoices[0]);
+            Select(OrientationChoices, OrientationChoices.FirstOrDefault(c => c.Value == profile.Orientation) ?? OrientationChoices[0]);
         }
         finally
         {
@@ -406,7 +409,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
             Selected(BitrateChoices),
             Selected(CodecChoices) ?? VideoCodecs.H264,
             Selected(PositionChoices) ?? MonitorPositions.Right,
-            stored.Scale);
+            stored.Scale,
+            Selected(OrientationChoices) ?? MonitorOrientations.Landscape);
     }
 
     /// <summary>Settings can be changed while idle and while streaming, not while connecting or reconnecting.</summary>
@@ -657,6 +661,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
     public ObservableCollection<Choice<int>> BitrateChoices { get; } = [];
     public ObservableCollection<Choice<string>> CodecChoices { get; } = [];
     public ObservableCollection<Choice<string>> PositionChoices { get; } = [];
+    public ObservableCollection<Choice<string>> OrientationChoices { get; } = [];
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(StartStopCommand))]

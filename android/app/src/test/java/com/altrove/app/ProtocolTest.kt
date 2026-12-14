@@ -7,6 +7,7 @@ import com.altrove.app.protocol.Configure
 import com.altrove.app.protocol.Cursor
 import com.altrove.app.protocol.CursorShape
 import com.altrove.app.protocol.Hevc
+import com.altrove.app.protocol.MonitorOrientations
 import com.altrove.app.protocol.MonitorPositions
 import com.altrove.app.protocol.VideoCodecs
 import com.altrove.app.protocol.DisplayInfo
@@ -262,6 +263,19 @@ class ProtocolTest {
         assertEquals(MonitorPositions.ABOVE, settings.position)
         assertEquals(listOf("right", "left", "above", "below"), settings.choices.positions)
         assertEquals(listOf("h264", "hevc"), settings.choices.codecs)
+    }
+
+    @Test
+    fun orientation_matches_the_windows_side() {
+        // The same messages as ProtocolTests.Orientation_fields_round_trip_and_stay_out_when_unset on the PC.
+        assertEquals("""{"type":"configure","orientation":"portrait"}""", Messages.encode(Configure(orientation = MonitorOrientations.PORTRAIT)))
+        assertFalse(Messages.encode(Configure(position = MonitorPositions.LEFT)).contains("orientation"))
+        val settings = Messages.parse(
+            """{"type":"settings","mode":"extend","maxHeight":1080,"fps":60,"bitrateKbps":12000,"orientation":"portrait",""" +
+                """"choices":{"modes":["extend"],"screens":[],"maxHeights":[0],"fps":[60],"bitratesKbps":[12000],"orientations":["landscape","portrait"]}}""",
+        ) as StreamSettings
+        assertEquals(MonitorOrientations.PORTRAIT, settings.orientation)
+        assertEquals(listOf("landscape", "portrait"), settings.choices.orientations)
     }
 
     @Test
