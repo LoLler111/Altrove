@@ -36,12 +36,33 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'servizio' }
           Get-ChildItem out/service | Format-Table Name, Length
 
+      # Nobody is at the runner to answer Windows' «install this device software?»: the driver's publisher is trusted
+      # beforehand (on a PC the user answers it, once).
+      - name: Editore del driver attendibile
+        shell: pwsh
+        run: |
+          $admin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+          Write-Host "Amministratore: $admin"
+          $signature = Get-AuthenticodeSignature third_party/VirtualDisplayDriver/mttvdd.cat
+          $signature | Format-List Status, StatusMessage
+          $signature.SignerCertificate | Format-List Subject, Issuer, Thumbprint
+          $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher', 'LocalMachine')
+          $store.Open('ReadWrite')
+          $store.Add($signature.SignerCertificate)
+          $store.Close()
+
       - name: Driver e servizio
         shell: pwsh
         timeout-minutes: 5
         run: |
-          ./out/altrove-cli.exe vdd-install
-          if ($LASTEXITCODE -ne 0) { throw "vdd-install: $LASTEXITCODE" }
+          $install = Start-Process ./out/altrove-cli.exe -ArgumentList 'vdd-install' -PassThru -NoNewWindow
+          if (-not $install.WaitForExit(180000)) {
+            Get-Process | Where-Object { $_.MainWindowTitle } | Format-Table ProcessName, MainWindowTitle
+            Stop-Process $install -Force
+            if (Test-Path "$env:TEMP\altrove-elevated.log") { Get-Content "$env:TEMP\altrove-elevated.log" }
+            throw 'vdd-install bloccato'
+          }
+          if ($install.ExitCode -ne 0) { throw "vdd-install: $($install.ExitCode)" }
           Get-Service AltroveDisplay | Format-List Name, Status, StartType
           (Get-CimInstance Win32_Service -Filter "Name='AltroveDisplay'").PathName
           Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\AltroveDisplay\Parameters'
