@@ -1,0 +1,142 @@
+# Tries the virtual display's service on a real Windows (GitHub's runner, as administrator, no monitor): installs the
+# driver and the service, checks that the device is on only while a program holds the service's pipe, also when that
+# program is ended by force, and removes everything. Attaching the monitor and streaming still need the PC.
+name: Prova servizio schermo virtuale
+
+on:
+  push:
+    branches: ['claude/**']
+    paths:
+      - 'src/Altrove.Service/**'
+      - 'src/Altrove.Capture/VirtualDisplay/**'
+      - 'src/Altrove.Core/VirtualDisplay/**'
+      - 'tools/Altrove.Cli/**'
+      - '.github/workflows/prova-servizio.yml'
+  workflow_dispatch:
+
+jobs:
+  prova:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Pubblica altrove-cli e il servizio
+        shell: pwsh
+        run: |
+          dotnet publish tools/Altrove.Cli -c Release -r win-x64 --self-contained -o out -nologo -v q
+          if ($LASTEXITCODE -ne 0) { throw 'altrove-cli' }
+          dotnet publish src/Altrove.Service -c Release -r win-x64 -o out/service -nologo -v q
+          if ($LASTEXITCODE -ne 0) { throw 'servizio' }
+          Get-ChildItem out/service | Format-Table Name, Length
+
+      - name: Driver e servizio
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          ./out/altrove-cli.exe vdd-install
+          if ($LASTEXITCODE -ne 0) { throw "vdd-install: $LASTEXITCODE" }
+          Get-Service AltroveDisplay | Format-List Name, Status, StartType
+          (Get-CimInstance Win32_Service -Filter "Name='AltroveDisplay'").PathName
+          Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\AltroveDisplay\Parameters'
+          ./out/altrove-cli.exe vdd
+          $global:LASTEXITCODE = 0
+
+      - name: Spento senza nessuno collegato
+        shell: pwsh
+        run: |
+          Start-Sleep 3
+          $device = Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }
+          $device | Format-Table Status, ConfigManagerErrorCode, FriendlyName, InstanceId
+          if ($device.ConfigManagerErrorCode -ne 'CM_PROB_DISABLED') { throw "Il dispositivo non è spento: $($device.ConfigManagerErrorCode)" }
+
+      - name: Acceso mentre service-hold lo tiene, spento dopo
+        shell: pwsh
+        run: |
+          ./out/altrove-cli.exe service-hold --seconds 6
+          if ($LASTEXITCODE -ne 0) { throw "service-hold: $LASTEXITCODE" }
+          $device = Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }
+          if ($device.ConfigManagerErrorCode -ne 'CM_PROB_DISABLED') { throw "Dopo service-hold non è spento: $($device.ConfigManagerErrorCode)" }
+
+      - name: Spento anche se il programma viene chiuso a forza
+        shell: pwsh
+        run: |
+          $hold = Start-Process ./out/altrove-cli.exe -ArgumentList 'service-hold', '--seconds', '120' -PassThru -NoNewWindow
+          $on = $false
+          foreach ($i in 1..40) {
+            Start-Sleep -Milliseconds 500
+            $device = Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }
+            if ($device.Status -eq 'OK') { $on = $true; break }
+          }
+          if (-not $on) { Stop-Process $hold -Force; throw "Non si è acceso: $($device.Status) $($device.ConfigManagerErrorCode)" }
+          Write-Host "Acceso dopo $($i * 500) ms; chiudo altrove-cli a forza."
+          Stop-Process $hold -Force
+          $off = $false
+          foreach ($i in 1..30) {
+            Start-Sleep -Milliseconds 500
+            $device = Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }
+            if ($device.ConfigManagerErrorCode -eq 'CM_PROB_DISABLED') { $off = $true; break }
+          }
+          if (-not $off) { throw "Non si è spento dopo la chiusura forzata: $($device.ConfigManagerErrorCode)" }
+          Write-Host "Spento $($i * 500) ms dopo la chiusura forzata."
+
+      - name: Due programmi insieme
+        shell: pwsh
+        run: |
+          $first = Start-Process ./out/altrove-cli.exe -ArgumentList 'service-hold', '--seconds', '120' -PassThru -NoNewWindow
+          Start-Sleep 6
+          $second = Start-Process ./out/altrove-cli.exe -ArgumentList 'service-hold', '--seconds', '120' -PassThru -NoNewWindow
+          Start-Sleep 4
+          Stop-Process $first -Force
+          Start-Sleep 5
+          $device = Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }
+          if ($device.Status -ne 'OK') { Stop-Process $second -Force; throw "Spento mentre il secondo lo teneva: $($device.ConfigManagerErrorCode)" }
+          Stop-Process $second -Force
+          Start-Sleep 5
+          $device = Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }
+          if ($device.ConfigManagerErrorCode -ne 'CM_PROB_DISABLED') { throw "Non spento dopo il secondo: $($device.ConfigManagerErrorCode)" }
+
+      - name: Riavvio del servizio con il dispositivo acceso
+        shell: pwsh
+        run: |
+          # As after a restart of Windows during a stream: on when the service starts, off right after.
+          Stop-Service AltroveDisplay
+          Enable-PnpDevice -InstanceId (Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }).InstanceId -Confirm:$false
+          Start-Sleep 3
+          Start-Service AltroveDisplay
+          Start-Sleep 5
+          $device = Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }
+          if ($device.ConfigManagerErrorCode -ne 'CM_PROB_DISABLED') { throw "All'avvio del servizio non si è spento: $($device.ConfigManagerErrorCode)" }
+
+      - name: Aggiornamento sopra quello installato
+        shell: pwsh
+        run: |
+          ./out/altrove-cli.exe service-install
+          if ($LASTEXITCODE -ne 0) { throw "service-install: $LASTEXITCODE" }
+          ./out/altrove-cli.exe service-hold --seconds 3
+          if ($LASTEXITCODE -ne 0) { throw "service-hold dopo l'aggiornamento: $LASTEXITCODE" }
+
+      - name: Log del servizio
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($log in "$env:ProgramFiles\Altrove\AltroveService.old.log", "$env:ProgramFiles\Altrove\AltroveService.log") {
+            if (Test-Path $log) { Get-Content $log }
+          }
+          $global:LASTEXITCODE = 0
+
+      - name: Disinstallazione
+        shell: pwsh
+        run: |
+          ./out/altrove-cli.exe service-uninstall
+          if ($LASTEXITCODE -ne 0) { throw "service-uninstall: $LASTEXITCODE" }
+          Start-Sleep 5
+          if (Get-Service AltroveDisplay -ErrorAction SilentlyContinue) { throw 'Il servizio è ancora registrato.' }
+          if (Test-Path "$env:ProgramFiles\Altrove\AltroveService.exe") { throw "L'exe è rimasto in Programmi." }
+          Write-Host 'Servizio e file tolti.'
