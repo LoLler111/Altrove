@@ -59,3 +59,25 @@ trasmissione e un'impressione sul ritardo (prova a muovere il mouse).
       premi F11, metti il tablet accanto e fai una foto con il telefono che
       prenda tutti e due. La differenza fra i due numeri grandi e' la latenza vera.
       Fai 5-10 foto e mandami i numeri, insieme a quello che diceva l'app.
+
+6) SERVIZIO DELLO SCHERMO VIRTUALE
+   Lo schermo virtuale ora si spegne del tutto quando non si trasmette in Estendi
+   (anche se Altrove si chiude male o se spegni il PC durante una trasmissione).
+   Lo fa un servizio di Windows, AltroveService, installato in Programmi\Altrove.
+   a) Installazione: altrove-cli.exe service-install (Windows chiede il permesso).
+      Oppure, dall'app: scegli Estendi e premi Trasmetti, Altrove lo chiede da se'.
+      In Gestione dispositivi, sotto "Schede video", lo schermo virtuale ora e'
+      disattivato (freccia giu') finche' non trasmetti.
+   b) altrove-cli.exe service-hold --seconds 10
+      Scrive in quanti millisecondi si accende e quali uscite compaiono; poi lo lascia
+      e controlla che si spenga. Prova anche a chiuderlo da Gestione attivita'
+      mentre aspetta: lo schermo virtuale deve sparire lo stesso dopo 2 secondi.
+   c) Nell'app: trasmetti in Estendi, poi chiudi Altrove da Gestione attivita'.
+      Il tablet perde l'immagine e lo schermo virtuale sparisce dal PC.
+   d) Trasmetti in Estendi e riavvia Windows senza chiudere Altrove: dopo il
+      riavvio non deve esserci nessuno schermo in piu' (Win+P, o Impostazioni >
+      Schermo).
+   Da mandare: l'uscita di service-hold, altrove-cli.exe vdd, e il file
+   C:\Program Files\Altrove\AltroveService.log. Se gli altri schermi lampeggiano
+   quando parte o finisce Estendi, dimmelo.
+   Per toglierlo: altrove-cli.exe service-uninstall

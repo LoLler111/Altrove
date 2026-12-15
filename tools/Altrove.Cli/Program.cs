@@ -23,6 +23,8 @@ using Altrove.Core.Streaming;
 //          record|send: --hevc (H.265 where the GPU encodes it; record then saves .h265 and skips the decode check)
 //          send: --cursor (the receiver draws the pointer, if it can)
 //   altrove-cli cursor [--seconds N] [--monitor N]   every pointer shape seen, saved as cursor-<id>.png
+//   altrove-cli service-install | service-uninstall   the virtual display's service (as administrator)
+//   altrove-cli service-hold [--seconds N]           asks the service for the virtual display and holds it N s
 
 SetProcessDpiAwarenessContext(-4); // per-monitor v2: real pixel sizes
 Console.OutputEncoding = Encoding.UTF8;
@@ -45,6 +47,9 @@ try
         "vdd" => Vdd(options),
         "extend" => await Extend(options),
         "vdd-detach" => VddDetach(),
+        "service-install" => ServiceInstall(args),
+        "service-uninstall" => ServiceUninstall(args),
+        "service-hold" => await ServiceHold(options),
         "touch" => await Touch(options, args.Contains("--seconds")),
         "scale" => Scale(options),
         "audio" => await AudioTest(options),
@@ -308,6 +313,8 @@ static async Task<int> Extend(Options options)
     }
     var size = (options.Display ?? "1920x1200").Split('x', '×');
     var mode = Altrove.Capture.VirtualDisplay.VirtualMonitor.PlanMode(int.Parse(size[0]), int.Parse(size[1]), 3840, 2160, null, options.Fps);
+    // With Altrove's service the driver is off until asked for, and goes off again when this process ends.
+    using var lease = await TurnOnVirtualDisplay(mode);
     Console.WriteLine($"Attacco lo schermo virtuale a {mode.Width}×{mode.Height} @ {mode.RefreshRate} Hz…");
     var monitor = await Altrove.Capture.VirtualDisplay.VirtualMonitor.AttachAsync(mode, CancellationToken.None);
     try
@@ -394,6 +401,18 @@ static async Task<int> Record(Options options, MonitorInfo? chosen = null)
     return verify.FramesDecoded > 0 && verify.Width == width ? 0 : 1;
 }
 
+static async Task<Altrove.Capture.VirtualDisplay.VirtualDisplayService.Lease?> TurnOnVirtualDisplay(Altrove.Capture.VirtualDisplay.DisplayMode mode)
+{
+    if (!Altrove.Capture.VirtualDisplay.VirtualDisplayService.IsInstalled)
+        return null;
+    var clock = Stopwatch.StartNew();
+    if (Altrove.Capture.VirtualDisplay.VirtualDisplayService.IsDeviceOff)
+        Altrove.Capture.VirtualDisplay.VirtualMonitor.PrepareOff(1, [mode]);
+    var lease = await Altrove.Capture.VirtualDisplay.VirtualDisplayService.AcquireAsync(CancellationToken.None);
+    Console.WriteLine($"Schermo virtuale acceso dal servizio (revisione {lease.Revision}) in {clock.ElapsedMilliseconds} ms.");
+    return lease;
+}
+
 // Virtual display driver: install (asks for administrator rights), remove, or send it a raw command.
 static int VddInstall(string[] args)
 {
@@ -403,6 +422,55 @@ static int VddInstall(string[] args)
     var settings = Altrove.Capture.VirtualDisplay.VddControl.BuildSettings(1, Altrove.Capture.VirtualDisplay.VddControl.StandardModes);
     Altrove.Capture.VirtualDisplay.DriverInstaller.Install(inf, settings);
     Console.WriteLine($"Driver installato; impostazioni in {Altrove.Capture.VirtualDisplay.VddControl.SettingsFile}");
+    if (Altrove.Capture.VirtualDisplay.VirtualDisplayService.IsBundled)
+        return ServiceInstall(args);
+    return 0;
+}
+
+// The service that turns the virtual display on only while it is asked for (as administrator).
+static int ServiceInstall(string[] args)
+{
+    if (!Altrove.Capture.VirtualDisplay.DriverInstaller.IsAdministrator)
+        return RunElevated(args);
+    Altrove.Capture.VirtualDisplay.VirtualDisplayService.Install();
+    Console.WriteLine($"Servizio installato e avviato: {Altrove.Capture.VirtualDisplay.VirtualDisplayService.InstalledExe()}");
+    Console.WriteLine($"Schermo virtuale: {Altrove.Capture.VirtualDisplay.VirtualDisplayService.DeviceState}");
+    return 0;
+}
+
+static int ServiceUninstall(string[] args)
+{
+    if (!Altrove.Capture.VirtualDisplay.DriverInstaller.IsAdministrator)
+        return RunElevated(args);
+    if (Altrove.Capture.VirtualDisplay.VirtualDisplayService.InstalledExe() is not { } exe || !File.Exists(exe))
+    {
+        Console.WriteLine("Servizio non installato.");
+        return 0;
+    }
+    using var process = Process.Start(new ProcessStartInfo(exe, "--uninstall") { UseShellExecute = false })!;
+    process.WaitForExit();
+    Console.WriteLine($"Schermo virtuale: {Altrove.Capture.VirtualDisplay.VirtualDisplayService.DeviceState} (per riaccenderlo senza servizio: Gestione dispositivi).");
+    return process.ExitCode;
+}
+
+// Holds the virtual display for --seconds (default 5) and says how its device and monitors change; try ending the
+// process from Task Manager meanwhile: the service turns it off all the same.
+static async Task<int> ServiceHold(Options options)
+{
+    var seconds = options.Seconds;
+    Console.WriteLine($"Prima: {Altrove.Capture.VirtualDisplay.VirtualDisplayService.DeviceState}");
+    var clock = Stopwatch.StartNew();
+    using (var lease = await Altrove.Capture.VirtualDisplay.VirtualDisplayService.AcquireAsync(CancellationToken.None))
+    {
+        Console.WriteLine($"Acceso in {clock.ElapsedMilliseconds} ms (revisione {lease.Revision}): {Altrove.Capture.VirtualDisplay.VirtualDisplayService.DeviceState}");
+        await Task.Delay(2000);
+        Console.WriteLine("Uscite del driver: " + string.Join("; ", Altrove.Capture.VirtualDisplay.VirtualMonitor.FindDevices()
+            .Select(d => $"{d.Name}{(d.AttachedToDesktop ? " (sul desktop)" : "")}")));
+        await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, seconds - 2)));
+    }
+    Console.WriteLine("Lasciato: il servizio lo spegne fra 2 s.");
+    await Task.Delay(Altrove.Core.VirtualDisplay.DisplayServiceProtocol.OffDelay + TimeSpan.FromSeconds(3));
+    Console.WriteLine($"Dopo: {Altrove.Capture.VirtualDisplay.VirtualDisplayService.DeviceState}");
     return 0;
 }
 
@@ -466,7 +534,11 @@ static int Vdd(Options options)
         : "staccato";
     Console.WriteLine($"Schermo virtuale: {virtualMonitor}");
     var installed = Altrove.Capture.VirtualDisplay.DriverInstaller.IsInstalled();
-    Console.WriteLine($"Driver installato: {installed}");
+    Console.WriteLine($"Driver installato: {installed}; dispositivo: {Altrove.Capture.VirtualDisplay.VirtualDisplayService.DeviceState}");
+    var service = Altrove.Capture.VirtualDisplay.VirtualDisplayService.InstalledRevision;
+    Console.WriteLine(service is null
+        ? $"Servizio: non installato{(Altrove.Capture.VirtualDisplay.VirtualDisplayService.IsBundled ? " (altrove-cli service-install)" : "")}"
+        : $"Servizio: revisione {service}, {(Altrove.Capture.VirtualDisplay.VirtualDisplayService.IsRunning ? "avviato" : "fermo")}, {Altrove.Capture.VirtualDisplay.VirtualDisplayService.InstalledExe()}");
     var command = options.Positional ?? "PING";
     var reply = Altrove.Capture.VirtualDisplay.VddControl.Send(command, TimeSpan.FromSeconds(5));
     Console.WriteLine(reply is null ? "Il driver non risponde sulla pipe." : $"Risposta a {command}: {reply}");

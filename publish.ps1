@@ -1,5 +1,6 @@
 ﻿# Builds a release of both apps, with the version in version.txt:
 #   artifacts\publish\Altrove\          Windows app and altrove-cli (self-contained), with the virtual display driver
+#                                       and its service (service\AltroveService.exe)
 #   artifacts\releases\                 what goes on the GitHub release:
 #       Altrove-win-Setup.exe           installer (updates itself from the GitHub releases)
 #       Altrove-win-Portable.zip        same app to unpack anywhere, updates itself too
@@ -23,6 +24,9 @@ foreach ($project in 'src\Altrove.App', 'tools\Altrove.Cli') {
     & $dotnet publish (Join-Path $root $project) -c Release -r win-x64 --self-contained -o $out -nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "Publish failed: $project" }
 }
+# The virtual display's service: one exe in service\, which Altrove copies to Program Files\Altrove when it installs it.
+& $dotnet publish (Join-Path $root 'src\Altrove.Service') -c Release -r win-x64 -o (Join-Path $out 'service') -nologo -v q
+if ($LASTEXITCODE -ne 0) { throw 'Publish failed: src\Altrove.Service' }
 
 if (Test-Path $releases) { Remove-Item $releases -Recurse -Force }
 New-Item -ItemType Directory $releases | Out-Null

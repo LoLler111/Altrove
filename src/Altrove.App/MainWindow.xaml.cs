@@ -23,8 +23,12 @@ public partial class MainWindow : Window
             if (e.PropertyName is nameof(MainViewModel.State) or nameof(MainViewModel.Status) or nameof(MainViewModel.TrayText))
                 _tray.Text = _model.TrayText;
         };
-        // Logging off or shutting down: really close.
-        Application.Current.SessionEnding += (_, _) => _exiting = true;
+        // Logging off or shutting down: really close. The window gets no Closing then, so the virtual monitor comes off now.
+        Application.Current.SessionEnding += (_, _) =>
+        {
+            _exiting = true;
+            _model.OnSessionEnding();
+        };
         SingleInstance.OnShowRequested(() => Dispatcher.BeginInvoke(ShowFromTray));
         SourceInitialized += (_, _) => UseDarkTitleBar();
         // Hidden in the notification area or minimised: the receivers list can be looked for less often.

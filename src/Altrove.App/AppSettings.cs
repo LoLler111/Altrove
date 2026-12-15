@@ -35,6 +35,11 @@ public sealed class AppSettings
     public bool LowLatency { get; set; }
     /// <summary>The note that X leaves Altrove in the notification area was shown once.</summary>
     public bool TrayHintShown { get; set; }
+    /// <summary>
+    /// The revision of the virtual display's service the user said no to (0: never asked): not asked again until a newer
+    /// one comes with an update. Estendi then takes the monitor off the desktop instead of turning it off.
+    /// </summary>
+    public int DisplayServiceDeclined { get; set; }
     /// <summary>The first run checked for a hardware encoder (and, without one, started from 720p at 30 fps).</summary>
     public bool EncoderChecked { get; set; }
     /// <summary>Receiver id → the token it gave when paired with its PIN.</summary>

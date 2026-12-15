@@ -10,12 +10,18 @@
   <ItemGroup>
     <PackageReference Include="Concentus" Version="2.2.2" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Altrove.Core\Altrove.Core.csproj" />
+  </ItemGroup>
+
+  <!-- The virtual display driver's device, read here and turned on and off by the service (src/Altrove.Service). -->
+  <ItemGroup>
+    <Compile Include="..\Altrove.Service\VddDevice.cs" Link="VirtualDisplay\VddDevice.cs" />
   </ItemGroup>
 
   <!-- The signed virtual display driver ships next to the apps, installed on first use of "Estendi". -->

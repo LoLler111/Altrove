@@ -9,6 +9,9 @@ public partial class App : Application
     /// <summary>Argument of the elevated copy of Altrove that installs the virtual display driver.</summary>
     public const string InstallVirtualDisplayArgument = "--install-virtual-display";
 
+    /// <summary>Argument of the elevated copy of Altrove that installs or updates the virtual display's service alone.</summary>
+    public const string InstallDisplayServiceArgument = "--install-display-service";
+
     /// <summary>Argument of the elevated copy of Altrove that installs usbip-win2's drivers for the tablet's microphone.</summary>
     public const string InstallMicArgument = "--install-mic";
 
@@ -90,6 +93,11 @@ public partial class App : Application
             Shutdown(InstallVirtualDisplay());
             return;
         }
+        if (e.Args.Contains(InstallDisplayServiceArgument))
+        {
+            Shutdown(InstallDisplayService(quiet: false));
+            return;
+        }
         if (e.Args.Contains(InstallMicArgument))
         {
             Shutdown(InstallMic());
@@ -98,18 +106,40 @@ public partial class App : Application
         new MainWindow().Show();
     }
 
-    /// <summary>Runs as administrator: installs the driver and takes its monitor off the desktop until it is needed.</summary>
+    /// <summary>
+    /// Runs as administrator: installs the driver, then the service that turns it on only while Altrove streams in Estendi.
+    /// A service that fails leaves the driver usable (Altrove then takes its monitor off the desktop, as before).
+    /// </summary>
     private static int InstallVirtualDisplay()
     {
         try
         {
             var inf = Path.Combine(AppContext.BaseDirectory, "VirtualDisplayDriver", "MttVDD.inf");
             DriverInstaller.Install(inf, VddControl.BuildSettings(1, VddControl.StandardModes));
-            return 0;
         }
         catch (Exception ex)
         {
             MessageBox.Show($"Installazione dello schermo virtuale non riuscita:\n{ex.Message}", "Altrove", MessageBoxButton.OK, MessageBoxImage.Error);
+            return 1;
+        }
+        if (VirtualDisplayService.IsBundled)
+            InstallDisplayService(quiet: true);
+        return 0;
+    }
+
+    /// <summary>Runs as administrator: installs or updates the virtual display's service (Program Files\Altrove) and starts it.</summary>
+    private static int InstallDisplayService(bool quiet)
+    {
+        try
+        {
+            VirtualDisplayService.Install();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Log($"Servizio dello schermo virtuale non installato: {ex.Message}");
+            if (!quiet)
+                MessageBox.Show($"Installazione del servizio dello schermo virtuale non riuscita:\n{ex.Message}", "Altrove", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
     }

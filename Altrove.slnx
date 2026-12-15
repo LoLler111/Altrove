@@ -3,6 +3,7 @@
     <Project Path="src/Altrove.App/Altrove.App.csproj" />
     <Project Path="src/Altrove.Capture/Altrove.Capture.csproj" />
     <Project Path="src/Altrove.Core/Altrove.Core.csproj" />
+    <Project Path="src/Altrove.Service/Altrove.Service.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Altrove.Core.Tests/Altrove.Core.Tests.csproj" />

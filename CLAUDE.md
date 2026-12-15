@@ -20,7 +20,7 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   per i decoder che trattengono un fotogramma finché non arriva il successivo.
 - Estendi: `VirtualDisplay/` comanda il Virtual Display Driver (`third_party/`, file firmati: non modificarli,
   sono binari in git). Il driver non scende sotto 1 monitor: il monitor non si elimina, si stacca dal desktop
-  (`DisplaySettings.Detach`). `RELOAD_DRIVER` rilegge `vdd_settings.xml` al volo; la pipe accetta comandi ma non risponde.
+  (`DisplaySettings.Detach`), oppure il servizio spegne tutto il dispositivo (punto sotto). `RELOAD_DRIVER` rilegge `vdd_settings.xml` al volo; la pipe accetta comandi ma non risponde.
   I monitor virtuali ci sono solo mentre Estendi trasmette: si stacca all'avvio, in Duplica, a fine trasmissione e quando Windows
   lo rimette da sé (`DisplaySettingsChanged` da fermo); mai se è l'unico schermo. Si riconosce dai percorsi di
   `QueryDisplayConfig` (`DisplayConfigApi`, monitor `MTT1337`): l'API classica non vede un virtuale che *duplica* il monitor
@@ -32,6 +32,31 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   `vdd_settings.xml` tutte le risoluzioni × fps del ricevitore (file ordinato: stesse modalità, stesso testo, nessun reload),
   se serve un reload stacca prima il virtuale, e `AttachAsync` aspetta che Windows elenchi la modalità (`DisplaySettings.HasMode`)
   e riprova l'attacco fino a 10 volte. Va verificato sul fisso.
+- Servizio dello schermo virtuale (`src/Altrove.Service` → `AltroveService.exe`, servizio `AltroveDisplay` come sistema):
+  un programma utente non può disattivare un dispositivo, il servizio sì. Disattiva `Root\MttVDD` (come Gestione
+  dispositivi, `VddDevice`, file condiviso con Capture che ne legge solo lo stato) e lo riattiva finché qualcuno tiene
+  aperta la sua pipe `Altrove.VirtualDisplay` (protocollo in `Core/VirtualDisplay/DisplayServiceProtocol`, testato: alla
+  connessione accende e risponde una riga, il client non manda niente). Si spegne 2 s dopo l'ultima connessione chiusa,
+  comunque si chiuda (uscita, crash, Gestione attività, fine sessione), e all'avvio del servizio con Windows: il monitor
+  virtuale non può sopravvivere ad Altrove. `MainViewModel` apre la pipe al primo stream in Estendi
+  (`TurnOnVirtualDisplayAsync`; a dispositivo spento scrive prima in `vdd_settings.xml` esattamente i monitor e le
+  modalità che servono, `VirtualMonitor.PrepareOff`, che il driver legge all'avvio: niente reload) e la chiude quando
+  nessuno stream ha più un monitor virtuale (`TurnOffVirtualDisplayIfUnused`); con il servizio non serve `ShrinkToOne`.
+  L'exe viaggia nel pacchetto in `service\` (publish.ps1, file singolo ridotto, ~11 MB) e Altrove lo copia in
+  `Programmi\Altrove` (il sistema non esegue mai un file da una cartella che l'utente può scrivere): stessa cosa per
+  installato e portable. Si installa con il driver (`--install-virtual-display`) o, per chi aveva già il driver, alla
+  prima Estendi (`EnsureVirtualDisplayServiceAsync` → `--install-display-service`, permesso di amministratore una volta).
+  `DisplayServiceProtocol.Revision` va aumentata a ogni modifica del servizio (le copie installate chiedono di
+  aggiornarlo), non a ogni versione di Altrove. Rifiutato: Estendi come prima (stacca) e non lo richiede finché la
+  revisione non cambia (`DisplayServiceDeclined`), salvo dispositivo già spento (solo il servizio lo riaccende).
+  Disinstallazione: hook di Velopack (`VirtualDisplayService.StartUninstall`, chiede il permesso), il dispositivo resta
+  spento; il portable non si disinstalla: `altrove-cli service-uninstall`. Log in `Programmi\Altrove\AltroveService.log`.
+  Prove: `altrove-cli service-hold` (anche chiudendolo da Gestione attività), `altrove-cli vdd`. Va verificato sul fisso:
+  tempi di accensione, schermi che lampeggiano, il riavvio durante una trasmissione. Limite: un PC senza monitor acceso
+  non ha più il virtuale da duplicare fuori da Estendi.
+  Senza servizio, a fine sessione di Windows (`SessionEnding`: la finestra non riceve `Closing`, `DisposeAsync` non gira)
+  `MainViewModel.OnSessionEnding` stacca il monitor virtuale, e `DisposeAsync` lo stacca comunque alla fine (uno stream
+  che si stava collegando poteva averlo attaccato senza averlo ancora segnato come suo).
 - Prima scelta sempre l'encoder hardware della GPU che pilota lo schermo; `ParameterSetCache` garantisce SPS/PPS (VPS/SPS/PPS in HEVC) davanti a ogni IDR.
 - HEVC (dalla 0.8): `H264Encoder` (il nome è rimasto) prova prima gli encoder hardware HEVC, poi H.264; ogni `EncodedFrame` porta il
   suo codec e `SenderSession` manda un nuovo `start` se cambia (ripiego in trasmissione). Android annuncia `hevc` solo con un
@@ -224,7 +249,7 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 - TV simulata nell'emulatore: `adb shell settings put global overlay_display_devices 1280x720/240` (ha `FLAG_PRESENTATION`
   come uno schermo Miracast; `null` la toglie); `adb shell dumpsys SurfaceFlinger --display-id` dà l'id per `screencap -d`.
 - Zip di prova per il fisso: `dotnet publish` autonomo (win-x64) di App e Cli in `artifacts/Altrove-prova`,
-  più `tools/prova/*` e l'APK.
+  `src/Altrove.Service` in `artifacts/Altrove-prova/service`, più `tools/prova/*` e l'APK.
 
 ## Rilasci e aggiornamento automatico (da rispettare a ogni pubblicazione)
 

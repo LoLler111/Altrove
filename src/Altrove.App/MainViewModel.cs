@@ -91,6 +91,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
     private readonly AudioHub _audio = new();
     private readonly MicHub _mic = new();
     private readonly SemaphoreSlim _displayLock = new(1, 1);
+    // With Altrove's service installed, the virtual display's device is on only while this is held (see
+    // VirtualDisplayService): from the first stream in Estendi to the last one leaving it.
+    private VirtualDisplayService.Lease? _virtualLease;
+    // Streams between turning the device on and having their monitor: the lease must not go meanwhile.
+    private int _virtualAttaching;
     private bool _loadingProfile;
     private bool _choiceQueued;
     private string _generalStatus = "Scegli un ricevitore e premi Trasmetti.";
@@ -293,7 +298,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
     /// </summary>
     private async Task ShrinkVirtualMonitorsAsync()
     {
-        if (_disposing || !VirtualMonitor.IsDriverInstalled)
+        // With the service the device goes off instead, monitors and all; the next start writes the count it needs.
+        if (_disposing || !VirtualMonitor.IsDriverInstalled || VirtualDisplayService.IsInstalled)
             return;
         await _displayLock.WaitAsync();
         try
@@ -355,7 +361,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
             : $"Schermi: {string.Join("; ", monitors.Select(m => $"{m.DeviceName} {m.DisplayName}"))}.");
         App.Log("Uscite video: " + string.Join("; ", DisplaySettings.List().Where(d => d.MonitorId.Length > 0)
             .Select(d => $"{d.Name} {d.AdapterId} {d.MonitorId}{(d.AttachedToDesktop ? " (sul desktop)" : "")}"))
-            + $". Schermo virtuale: {(VirtualMonitor.IsOnDesktop ? (VirtualMonitor.IsDuplicating() ? "duplica un altro schermo" : "estende il desktop") : "staccato")}.");
+            + $". Schermo virtuale: {(VirtualMonitor.IsOnDesktop ? (VirtualMonitor.IsDuplicating() ? "duplica un altro schermo" : "estende il desktop") : "staccato")}"
+            + $", dispositivo {VirtualDisplayService.DeviceState}, servizio {(VirtualDisplayService.InstalledRevision is { } revision ? $"revisione {revision}" : "non installato")}.");
         _loadingProfile = true;
         try
         {
@@ -1062,6 +1069,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
             RefreshMonitors();
             _ = ShrinkVirtualMonitorsAsync();
         }
+        TurnOffVirtualDisplayIfUnused();
     }
 
     /// <summary>
@@ -1076,8 +1084,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         var modes = others.SelectMany(s => s.OfferedModes).Concat(stream.OfferedModes).Append(mode).ToList();
         var suspended = false;
         var attached = false;
+        _virtualAttaching++;
         try
         {
+            await TurnOnVirtualDisplayAsync(count, modes, token);
             if (VirtualMonitor.NeedsReload(count, modes))
             {
                 suspended = true;
@@ -1105,7 +1115,37 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
                 if (!attached)
                     ((IStreamHost)this).DetachUnusedVirtual();
             }
+            _virtualAttaching--;
+            if (!attached)
+                TurnOffVirtualDisplayIfUnused();
         }
+    }
+
+    /// <summary>
+    /// With Altrove's service: the driver's device on, if it is not already for another stream. While it is off the
+    /// settings get exactly the monitors and modes needed, read by the driver as it starts (no reload after). If the
+    /// service went away meanwhile (updated, restarted), it turned the device off: asked again.
+    /// </summary>
+    private async Task TurnOnVirtualDisplayAsync(int count, IReadOnlyList<DisplayMode> modes, CancellationToken token)
+    {
+        if (_virtualLease is { IsAlive: true } || !VirtualDisplayService.IsInstalled)
+            return;
+        _virtualLease?.Dispose();
+        _virtualLease = null;
+        if (VirtualDisplayService.IsDeviceOff)
+            await Task.Run(() => VirtualMonitor.PrepareOff(count, modes), token);
+        _virtualLease = await VirtualDisplayService.AcquireAsync(token);
+        App.Log($"Schermo virtuale acceso dal servizio (revisione {_virtualLease.Revision}).");
+    }
+
+    /// <summary>No stream has a virtual monitor any more: the service turns the device off, monitors and all.</summary>
+    private void TurnOffVirtualDisplayIfUnused()
+    {
+        if (_virtualLease is null || _virtualAttaching > 0 || _streams.Values.Any(s => s.VirtualDevice is not null))
+            return;
+        _virtualLease.Dispose();
+        _virtualLease = null;
+        App.Log("Schermo virtuale lasciato al servizio, che lo spegne.");
     }
 
     private async Task RestoreAfterReloadAsync(ReceiverStream newcomer, IReadOnlyList<ReceiverStream> others)
@@ -1138,6 +1178,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         stream.VirtualDevice = null;
         if (!_streams.Values.Any(s => s != stream && string.Equals(s.VirtualDevice, device, StringComparison.OrdinalIgnoreCase)))
             VirtualMonitor.Detach(device);
+        TurnOffVirtualDisplayIfUnused();
     }
 
     void IStreamHost.DetachUnusedVirtual()
@@ -1152,6 +1193,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         {
             App.Log($"Schermo virtuale non staccato: {ex.Message}");
         }
+        TurnOffVirtualDisplayIfUnused();
     }
 
     Task<bool> IStreamHost.EnsureVirtualDisplayDriverAsync() => EnsureVirtualDisplayDriverAsync();
@@ -1199,10 +1241,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
     private async Task<bool> EnsureVirtualDisplayDriverAsync()
     {
         if (VirtualMonitor.IsDriverInstalled)
-            return true;
+            return await EnsureVirtualDisplayServiceAsync();
         var answer = MessageBox.Show(
             "Per estendere lo schermo Altrove installa un driver video, Virtual Display Driver (open source e firmato), " +
-            "che aggiunge a Windows un monitor virtuale. Il monitor esiste solo mentre trasmetti.\n\n" +
+            "che aggiunge a Windows un monitor virtuale, e un suo piccolo servizio che lo accende solo mentre trasmetti.\n\n" +
             "Windows chiederà il permesso di amministratore. Procedo?",
             "Altrove – schermo virtuale", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (answer != MessageBoxResult.Yes)
@@ -1228,7 +1270,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
             ShowError("Installazione annullata: senza il permesso di Windows Estendi non è disponibile.");
             return false;
         }
-        // The new driver puts its monitor on the desktop at once: off it goes until a stream needs it.
+        // The new driver puts its monitor on the desktop at once: off it goes until a stream needs it (the service, if
+        // it came too, turns the whole device off anyway).
         await Task.Delay(1500);
         try
         {
@@ -1237,11 +1280,100 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         catch (InvalidOperationException)
         {
         }
+        if (VirtualDisplayService.IsBundled && !VirtualDisplayService.IsCurrent)
+            App.Log("Driver installato, servizio dello schermo virtuale no: Altrove lo stacca come prima.");
+        return true;
+    }
+
+    /// <summary>
+    /// The driver is there; the service may not be (Altrove installed before it existed, or declined) or may be older than
+    /// the one this copy carries. Asks once to install or update it (administrator's permission); declined, Estendi goes
+    /// on as before, the monitor taken off the desktop instead of turned off. Unless the device is off: then only the
+    /// service can turn it on (it was installed once and removed, or a copy of Altrove without it is used).
+    /// </summary>
+    private async Task<bool> EnsureVirtualDisplayServiceAsync()
+    {
+        if (!VirtualDisplayService.IsBundled)
+            return true; // a build without it (dotnet build): Estendi as before
+        var installed = VirtualDisplayService.IsInstalled;
+        if (VirtualDisplayService.IsCurrent && VirtualDisplayService.IsRunning)
+            return true;
+        var off = VirtualDisplayService.IsDeviceOff;
+        var stopped = installed && !VirtualDisplayService.IsRunning;
+        if (!off && !stopped && _settings.DisplayServiceDeclined >= Core.VirtualDisplay.DisplayServiceProtocol.Revision)
+            return true;
+
+        var text = stopped
+            ? "Il servizio di Altrove per lo schermo virtuale non è avviato. Altrove lo reinstalla e lo avvia."
+            : installed
+                ? "Questa versione di Altrove porta un aggiornamento del suo servizio per lo schermo virtuale."
+                : off
+                    ? "Lo schermo virtuale è spento e lo può accendere solo il servizio di Altrove, che ora non c'è: Altrove lo installa."
+                    : "Da questa versione Altrove spegne del tutto lo schermo virtuale quando non trasmetti in Estendi, invece di " +
+                      "staccarlo soltanto: così non resta acceso se Altrove si chiude male o se spegni il PC durante una trasmissione. " +
+                      "Serve un piccolo servizio di Windows, installato una volta sola (vale anche per la versione portable).";
+        var answer = MessageBox.Show(text + "\n\nWindows chiederà il permesso di amministratore. Procedo?",
+            "Altrove – schermo virtuale", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes)
+            return DeclineVirtualDisplayService(off);
+
+        Status = "Installo il servizio dello schermo virtuale…";
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, App.InstallDisplayServiceArgument)
+            {
+                Verb = "runas",
+                UseShellExecute = true,
+            })!;
+            await process.WaitForExitAsync();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return DeclineVirtualDisplayService(off);
+        }
+        if (VirtualDisplayService.IsCurrent && VirtualDisplayService.IsRunning)
+        {
+            App.Log("Servizio dello schermo virtuale installato.");
+            Status = "";
+            return true;
+        }
+        if (off)
+        {
+            ShowError("Il servizio dello schermo virtuale non si è installato: senza, Estendi non è disponibile. Dettagli in altrove.log.");
+            return false;
+        }
+        App.Log("Servizio dello schermo virtuale non installato: Estendi come prima.");
+        Status = "";
+        return true;
+    }
+
+    private bool DeclineVirtualDisplayService(bool off)
+    {
+        if (off)
+        {
+            ShowError("Senza il servizio di Altrove lo schermo virtuale resta spento: Estendi non è disponibile.");
+            return false;
+        }
+        // Not asked again until the service changes; Estendi takes the monitor off the desktop as before.
+        _settings.DisplayServiceDeclined = Core.VirtualDisplay.DisplayServiceProtocol.Revision;
+        _settings.Save();
         return true;
     }
 
     // Exiting: no driver reload on the way out (the next start does it).
     private bool _disposing;
+
+    /// <summary>
+    /// Windows logs off or shuts down: the window does not get to close, so <see cref="DisposeAsync"/> never runs. The
+    /// virtual monitor comes off the desktop now, or Windows remembers it there and puts it back at the next start.
+    /// With the service the device also goes off when this process ends.
+    /// </summary>
+    public void OnSessionEnding()
+    {
+        if (_streams.Values.Any(s => s.VirtualDevice is not null))
+            App.Log("Windows si chiude durante una trasmissione in Estendi: stacco lo schermo virtuale.");
+        DetachStrayVirtualMonitor();
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -1252,6 +1384,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable, 
         // Each receiver gets its goodbye.
         foreach (var stream in _streams.Values.ToList())
             await stream.StopAsync(null);
+        // A monitor attached by a stream that was still starting has no stream to take it off: off they all go.
+        DetachStrayVirtualMonitor();
+        _virtualLease?.Dispose();
+        _virtualLease = null;
         _audio.Dispose();
         _mic.Dispose();
         ApplyDownloadedUpdate();

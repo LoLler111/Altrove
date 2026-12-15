@@ -195,6 +195,21 @@ public static class VirtualMonitor
     }
 
     /// <summary>
+    /// Before the service turns the driver's device on (<see cref="VirtualDisplayService"/>): settings with exactly
+    /// <paramref name="count"/> monitors and the modes needed, which the driver reads as it starts, so no reload follows.
+    /// Exactly that many: the driver brings them all up and Windows may put them on the desktop. Only while the device is
+    /// off; on, <see cref="Prepare"/>.
+    /// </summary>
+    public static void PrepareOff(int count, IEnumerable<DisplayMode> modes)
+    {
+        count = Math.Max(1, count);
+        var plan = Plan(count, modes);
+        if (!plan.Reload && VddControl.ReadSettings()?.Count == count)
+            return;
+        VddControl.WriteSettings(count, plan.Modes.Select(m => new DisplayMode(m.Width, m.Height, m.Refresh)));
+    }
+
+    /// <summary>
     /// Back to the driver's minimum, one monitor, once no stream needs them: the others made for more receivers go
     /// away for good instead of staying detached (the driver cannot go below one; the one left stays off the desktop).
     /// Only when Altrove wrote the settings. Reloads the driver: call it while nothing streams. True if it reloaded.
