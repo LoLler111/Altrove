@@ -318,10 +318,12 @@ public sealed class CursorTracker : IDisposable
 
     /// <summary>
     /// The cursor as Windows draws it, <paramref name="size"/> pixels wide, every frame of an animated one;
-    /// null if Windows would not draw it. Only black and white cursors keep their inverting pixels (and go in the
-    /// picture, <see cref="CursorRoute"/>): Windows' capture draws those right, but leaves out colour cursors with
-    /// inverting pixels, like the text cursor the Remote Desktop client makes for a Hyper-V enhanced session (it vanished
-    /// over text fields). Those are drawn by the receiver, black with a white outline (<see cref="CursorPixels.OutlineInverted"/>).
+    /// null if Windows would not draw it. Only Windows' own black and white cursors (the text cursor) keep their inverting
+    /// pixels (and go in the picture, <see cref="CursorRoute"/>): Windows' capture draws those right, but leaves out colour
+    /// cursors with inverting pixels, like the text cursor the Remote Desktop client makes for a Hyper-V enhanced session
+    /// (it vanished over text fields), and black and white ones loaded by an application, like the split cursor (a bar
+    /// with arrows) of the panes of Office, Visual Studio or Chrome. Those are drawn by the receiver, black with a white
+    /// outline (<see cref="CursorPixels.OutlineInverted"/>).
     /// </summary>
     public static CursorShape? Draw(IntPtr cursor, int size)
     {
@@ -352,10 +354,28 @@ public sealed class CursorTracker : IDisposable
             CursorPixels.FromBlackAndWhite(onBlack, onWhite).CopyTo(rgba, frame * frameBytes);
         }
         var shape = new CursorShape(0, drawnWidth, drawnHeight, drawnHotX, drawnHotY, frames, frameMs, rgba);
-        return color && shape.HasInvert
+        return shape.HasInvert && (color || !IsSystemCursor(cursor))
             ? shape with { Rgba = CursorPixels.OutlineInverted(rgba, drawnWidth, drawnHeight) }
             : shape;
     }
+
+    private static readonly Lazy<HashSet<IntPtr>> SystemCursors = new(() =>
+    {
+        var handles = new HashSet<IntPtr>();
+        foreach (var id in SystemCursorIds)
+        {
+            var handle = LoadCursor(IntPtr.Zero, id);
+            if (handle != IntPtr.Zero)
+                handles.Add(handle);
+        }
+        return handles;
+    });
+
+    /// <summary>
+    /// One of Windows' own cursors (shared handles, the same for every process, also with another pointer scheme),
+    /// not one an application loaded or made.
+    /// </summary>
+    private static bool IsSystemCursor(IntPtr cursor) => SystemCursors.Value.Contains(cursor);
 
     private static bool TryGetFrameInfo(IntPtr cursor, out uint rate, out uint steps)
     {
@@ -490,6 +510,9 @@ public sealed class CursorTracker : IDisposable
     private const int CursorSuppressed = 0x2;
     private const uint DiNormal = 0x3;
     private const int IdcIBeam = 32513;
+    // IDC_ARROW, IBEAM, WAIT, CROSS, UPARROW, SIZENWSE, SIZENESW, SIZEWE, SIZENS, SIZEALL, NO, HAND, APPSTARTING, HELP, PIN, PERSON.
+    private static readonly int[] SystemCursorIds =
+        [32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651, 32671, 32672];
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Point

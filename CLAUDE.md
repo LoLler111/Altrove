@@ -108,6 +108,9 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   Solo quelli in bianco e nero, però: un cursore *a colori* con pixel che invertono (la I del testo nella sessione avanzata
   di Hyper-V, creata dal client di Desktop remoto) WGC non lo disegnava e spariva sopra le caselle di testo; ora lo disegna
   il ricevitore, nero con contorno bianco (`CursorPixels.OutlineInverted`, testato; `CursorTracker.Draw`). Verificato sul fisso (0.8.6).
+  Lo stesso per i cursori in bianco e nero caricati da un'app (la barra con le frecce dei separatori di riquadri: Office,
+  Visual Studio, Chrome), che WGC non disegnava: nell'immagine restano solo quelli di Windows (`CursorTracker.IsSystemCursor`,
+  handle condivisi di `LoadCursor(NULL, IDC_*)`, cioè la I del testo). Va verificato sul fisso.
   Android: `receiver/RemoteCursor.kt` (testato) e `ui/CursorOverlay.kt` sopra il video, sul tablet e sulla TV.
   Va verificato sul fisso: che il monitor virtuale (cursore software del driver) non lo metta comunque nell'immagine, e che la
   misura coincida (`altrove-cli cursor` salva le forme in PNG; `altrove-cli send … --cursor`).
