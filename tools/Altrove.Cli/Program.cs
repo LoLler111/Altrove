@@ -340,6 +340,7 @@ static async Task<int> Record(Options options, MonitorInfo? chosen = null)
     Console.WriteLine($"Registro {monitor.DisplayName} → {width}×{height} @ {options.Fps} fps, {options.Kbps} kbps, {options.Seconds} s");
 
     var frames = new List<EncodedFrame>();
+    var timings = new List<(long Captured, long Encoded)>();
     var firstAt = -1L;
     var clock = Stopwatch.StartNew();
     H264Encoder.SimulateFailures(options.SimulateFailures, options.SimulateStall);
@@ -348,29 +349,36 @@ static async Task<int> Record(Options options, MonitorInfo? chosen = null)
     source.Recovered += r => Console.WriteLine($"Ripiego: «{r.Before}» → «{r.After}» ({r.Error.Message})");
     source.FrameEncoded += frame =>
     {
+        var encodedAt = MediaClock.NowMicros;
         lock (frames)
         {
             if (firstAt < 0)
                 firstAt = clock.ElapsedMilliseconds;
             frames.Add(frame);
+            timings.Add((frame.TimestampMicros, encodedAt));
         }
     };
     await source.StartAsync(settings, CancellationToken.None);
     Console.WriteLine($"Encoder: {source.EncoderName}");
 
     // Something must move on screen or capture delivers nothing: ask for keyframes now and then.
-    var end = clock.Elapsed + TimeSpan.FromSeconds(options.Seconds);
+    var cpuBefore = Environment.CpuUsage.TotalTime;
+    var began = clock.Elapsed;
+    var end = began + TimeSpan.FromSeconds(options.Seconds);
     while (clock.Elapsed < end)
     {
         await Task.Delay(500);
         source.RequestKeyframe();
     }
+    var cpu = (Environment.CpuUsage.TotalTime - cpuBefore) / (clock.Elapsed - began);
     Console.WriteLine($"Catturati {source.Counters.Captured}, inviati all'encoder {source.Counters.Submitted}");
     await source.DisposeAsync();
 
     EncodedFrame[] copy;
     lock (frames)
         copy = frames.ToArray();
+    Console.WriteLine(EncodeTimes(timings));
+    Console.WriteLine(FormattableString.Invariant($"CPU: {cpu * 100:0.0}% di un core"));
     Console.WriteLine($"Primo fotogramma dopo {firstAt} ms; fotogrammi: {copy.Length}, IDR: {copy.Count(f => f.IsKeyframe)}, " +
         $"dimensione: {copy.Sum(f => f.Data.Length) / 1024} KiB");
     var total = copy.Sum(f => (long)f.Data.Length);
@@ -399,6 +407,24 @@ static async Task<int> Record(Options options, MonitorInfo? chosen = null)
     Console.WriteLine($"Primo fotogramma decodificato: {snapshot}");
     Console.WriteLine($"Verifica con {verify.Decoder}: decodificati {verify.FramesDecoded}/{verify.FramesIn}, {verify.Width}×{verify.Height}");
     return verify.FramesDecoded > 0 && verify.Width == width ? 0 : 1;
+}
+
+// How long the frames took from the capture to the encoder's output. The first second (start-up) is left out, and so
+// are the copies of a picture already sent, which carry the instant of the original.
+static string EncodeTimes(List<(long Captured, long Encoded)> timings)
+{
+    var times = new List<double>();
+    for (var i = 1; i < timings.Count; i++)
+    {
+        if (timings[i].Encoded - timings[0].Encoded >= 1_000_000 && timings[i].Captured - timings[i - 1].Captured > 1)
+            times.Add((timings[i].Encoded - timings[i].Captured) / 1000.0);
+    }
+    if (times.Count == 0)
+        return "Cattura → codificato: nessun fotogramma da misurare (lo schermo era fermo)";
+    times.Sort();
+    double At(double share) => times[(int)((times.Count - 1) * share)];
+    return FormattableString.Invariant(
+        $"Cattura → codificato: mediana {At(0.5):0.0} ms, 95% entro {At(0.95):0.0} ms, massimo {times[^1]:0.0} ms ({times.Count} fotogrammi)");
 }
 
 static async Task<Altrove.Capture.VirtualDisplay.VirtualDisplayService.Lease?> TurnOnVirtualDisplay(Altrove.Capture.VirtualDisplay.DisplayMode mode)

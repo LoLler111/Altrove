@@ -59,6 +59,22 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "record $extra" }
           }
 
+      # The script people run on their own PCs: here both versions are the same build, only the script is tested.
+      - name: Script del confronto fra encoder
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $built = Split-Path (Get-ChildItem tools/Altrove.Cli/bin/Release -Recurse -Filter altrove-cli.exe)[0].FullName
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/confronto"
+          Copy-Item $built "$dir/nuova" -Recurse
+          Copy-Item $built "$dir/precedente" -Recurse
+          Copy-Item tools/prova/* $dir
+          cmd /c "`"$dir\confronto-encoder.cmd`" 3 < nul"
+          $result = Get-Content "$dir/risultato-*.txt" -Raw -Encoding utf8
+          $rounds = [regex]::Matches($result, 'Cattura → codificato: mediana').Count
+          if ($rounds -ne 11) { throw "Misurati $rounds giri su 11" }
+          if ($result -notmatch 'Ripiego:') { throw 'Nessun ripiego nel giro con il guasto simulato' }
+
       - name: Test Android
         shell: pwsh
         run: android/gradlew.bat -p android testDebugUnitTest --console=plain

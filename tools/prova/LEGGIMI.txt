@@ -81,3 +81,17 @@ trasmissione e un'impressione sul ritardo (prova a muovere il mouse).
    C:\Program Files\Altrove\AltroveService.log. Se gli altri schermi lampeggiano
    quando parte o finisce Estendi, dimmelo.
    Per toglierlo: altrove-cli.exe service-uninstall
+
+7) CONFRONTO DELL'ENCODER FRA DUE VERSIONI
+   Da fare su ogni PC, uno alla volta. Serve la cartella con dentro "precedente" e "nuova".
+   - Estrai tutto lo zip in una cartella (non lanciarlo da dentro lo zip).
+   - Chiudi Altrove (area di notifica > Esci) e i programmi pesanti; i portatili
+     vanno attaccati alla corrente.
+   - Doppio clic su confronto-encoder.cmd e segui quello che scrive: il cronometro
+     deve restare in vista, a tutto schermo, sullo schermo principale.
+     Se Windows avvisa che ha protetto il PC: Ulteriori informazioni > Esegui comunque.
+   - Dura circa due minuti e mezzo e crea risultato-NOMEPC.txt: mandamelo.
+   Cosa guardare: "Encoder:" deve dire "(hardware)" e "conversione GPU"; la riga
+   "Cattura -> codificato" e' il tempo che il PC impiega per ogni fotogramma, piu'
+   basso e' meglio. Se il PC non ha un encoder HEVC, li' compare quello H.264.
+   Il giro "guasto simulato" deve scrivere "Ripiego:" e continuare.

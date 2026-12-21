@@ -255,6 +255,9 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   `dotnet build Altrove.slnx -p:EnableWindowsTargeting=true`. Il workflow Test si avvia a mano su un ramo
   (`…/workflows/ci.yml/dispatches -f ref=<ramo>`): prova anche encoder software, cattura e ripiego su Windows.
 - `tools/Altrove.Cli` prova cattura ed encoder senza interfaccia: `record` ridecodifica con il decoder di Windows e salva un fotogramma.
+- Encoder hardware, prima e dopo: `tools/prova/confronto-encoder.cmd` alterna `altrove-cli record` di due versioni (cartelle
+  `precedente` e `nuova`, stesso `Program.cs` della CLI in tutte e due) e scrive `risultato-NOMEPC.txt`; `record` stampa
+  «Cattura → codificato» (mediana, 95%) e la CPU. La CI prova solo lo script: i suoi PC non hanno GPU.
 - Ricevitore Android nell'emulatore: `adb forward tcp:47800 tcp:47800`, poi `altrove-cli send localhost:47800`.
   La ricerca mDNS dall'emulatore non si vede (rete NAT): per provarla usare `altrove-cli announce` + `discover`.
   Neanche `adb emu redir` della 5353 serve: porta a eth0, mentre Android annuncia solo su wlan0.
