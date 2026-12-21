@@ -23,16 +23,23 @@ public sealed class ParameterSetCache(string codec = VideoCodecs.H264)
         var present = _present;
         present.Clear();
         var types = SetTypes;
-        foreach (var nal in H264.NalUnits(accessUnit))
+        var data = accessUnit.Span;
+        for (var nal = H264.NextNal(data, 0); nal >= 0; nal = H264.NextNal(data, nal))
         {
-            var type = _hevc ? Hevc.NalType(nal.Span) : H264.NalType(nal.Span);
+            var type = _hevc ? Hevc.NalType(data[nal..]) : H264.NalType(data[nal..]);
             if (types.Contains(type))
             {
-                _sets[type] = nal.ToArray();
+                var next = H264.NextStart(data, nal, out _);
+                _sets[type] = data[nal..(next < 0 ? data.Length : next)].ToArray();
                 present.Add(type);
             }
-            else if (_hevc ? Hevc.IsKeyframe(type) : type == H264.NalIdr)
-                keyframe = true;
+            else if (_hevc ? Hevc.IsSlice(type) : H264.IsSlice(type))
+            {
+                // The sets come before the slices, and those are all of one kind: the rest of the frame, nearly all of
+                // its bytes, is not read.
+                keyframe = _hevc ? Hevc.IsKeyframe(type) : type == H264.NalIdr;
+                break;
+            }
         }
         if (!keyframe || present.Count == types.Length || types.Any(t => !_sets.ContainsKey(t)))
             return accessUnit;

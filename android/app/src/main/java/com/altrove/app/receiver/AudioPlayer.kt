@@ -93,10 +93,11 @@ class AudioPlayer(private val format: AudioStart) {
     private fun play(pcm: ByteBuffer) {
         val bytes = pcm.remaining()
         // Behind by more than the limit (e.g. after a pause): skip this block instead of adding to the delay.
-        val queuedFrames = framesWritten - track.playbackHeadPosition.toLong()
-        if (queuedFrames * 1000 / format.sampleRate > MAX_LATENCY_MS) return
-        track.write(pcm, bytes, AudioTrack.WRITE_BLOCKING)
-        framesWritten += bytes / (2 * format.channels)
+        val queuedFrames = queuedFrames(framesWritten, track.playbackHeadPosition)
+        if (queuedFrames * 1000L / format.sampleRate > MAX_LATENCY_MS) return
+        // Only what the track took: counting a failed write as played later looked like a delay, and muted the sound for good.
+        val written = track.write(pcm, bytes, AudioTrack.WRITE_BLOCKING)
+        if (written > 0) framesWritten += written / (2 * format.channels)
     }
 
     private fun createOpusDecoder(): MediaCodec {
@@ -126,6 +127,12 @@ class AudioPlayer(private val format: AudioStart) {
     companion object {
         private const val TAG = "AltroveAudio"
         const val MAX_LATENCY_MS = 150
+
+        /**
+         * Frames written and not played yet. Android's [head] is a 32-bit counter that wraps (at 48 kHz it turns negative
+         * after 12 hours and a half of sound): the difference is taken in 32 bits too, where the wrap cancels out.
+         */
+        fun queuedFrames(written: Long, head: Int): Int = written.toInt() - head
 
         /** What this device can play, best first, for the hello. */
         fun supportedCodecs(): List<String> {

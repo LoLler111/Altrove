@@ -77,13 +77,13 @@ public sealed class H264Encoder : IDisposable
     private readonly IMFDXGIDeviceManager? _manager;
     private readonly IntPtr _codecApi;
     private readonly ParameterSetCache _parameterSets;
-    private readonly object _slotLock = new();
-    private readonly SemaphoreSlim _frameReady = new(0, 1);
-    private Thread? _thread;
+    // The frames going in and the turns between input and output (tested in Core).
+    private readonly EncoderFeed<(Nv12Frame Frame, long Time)> _feed = new();
+    // One thread puts frames in and takes them out; with asynchronous encoders another listens to their events, so a
+    // frame that is ready never waits behind a request for the next one.
+    private Thread? _thread, _eventThread;
     private volatile bool _stopping;
     private volatile bool _keyframeRequested = true;
-    private (Nv12Frame Frame, long Time)? _pending;
-    private (Nv12Frame Frame, long Time)? _last;
     private long _lastSubmittedTime = -1;
     private ID3D11Texture2D? _readback;
 
@@ -509,13 +509,16 @@ public sealed class H264Encoder : IDisposable
 
     public void Start()
     {
-        _thread = new Thread(IsHardware || _events is not null ? AsyncLoop : SyncLoop)
-        {
-            IsBackground = true,
-            Name = "Altrove encoder",
-            Priority = ThreadPriority.AboveNormal,
-        };
-        _thread.Start();
+        _thread = StartThread(EncodeLoop, "Altrove encoder");
+        if (_events is not null)
+            _eventThread = StartThread(EventLoop, "Altrove encoder events");
+    }
+
+    private static Thread StartThread(ThreadStart loop, string name)
+    {
+        var thread = new Thread(loop) { IsBackground = true, Name = name, Priority = ThreadPriority.AboveNormal };
+        thread.Start();
+        return thread;
     }
 
     /// <summary>
@@ -530,20 +533,10 @@ public sealed class H264Encoder : IDisposable
     public void Submit(Nv12Frame frame, long time100ns)
     {
         Interlocked.Increment(ref _framesWithoutOutput);
-        lock (_slotLock)
-            _pending = (frame, time100ns);
-        if (_frameReady.CurrentCount == 0)
-        {
-            try
-            {
-                _frameReady.Release();
-            }
-            catch (SemaphoreFullException)
-            {
-            }
-        }
+        _feed.Offer((frame, time100ns));
     }
 
+    /// <summary>Never waits for the encoder nor for the capture: also called from the encoder's own thread.</summary>
     public void RequestKeyframe()
     {
         _keyframeRequested = true;
@@ -553,47 +546,11 @@ public sealed class H264Encoder : IDisposable
 
     /// <summary>Encodes the last frame once more, unless a newer one is already waiting.</summary>
     /// <param name="time100ns">Its timestamp; by default just after the last one.</param>
-    public void Repeat(long? time100ns = null)
-    {
-        lock (_slotLock)
-        {
-            if (_pending is null && _last is { } last)
-                _pending = (last.Frame, Math.Max(time100ns ?? 0, Math.Max(last.Time, _lastSubmittedTime) + 1));
-        }
-        if (_frameReady.CurrentCount == 0)
-        {
-            try
-            {
-                _frameReady.Release();
-            }
-            catch (SemaphoreFullException)
-            {
-            }
-        }
-    }
+    public void Repeat(long? time100ns = null) =>
+        _feed.Repeat(last => (last.Frame, Math.Max(time100ns ?? 0, last.Time + 1)));
 
-    private (Nv12Frame Frame, long Time)? WaitForFrame()
-    {
-        while (!_stopping)
-        {
-            _frameReady.Wait(200);
-            lock (_slotLock)
-            {
-                if (_pending is { } next)
-                {
-                    _pending = null;
-                    _last = next;
-                    // Media Foundation wants timestamps that only go forward.
-                    var time = Math.Max(next.Time, _lastSubmittedTime + 1);
-                    _lastSubmittedTime = time;
-                    return (next.Frame, time);
-                }
-            }
-        }
-        return null;
-    }
-
-    private void AsyncLoop()
+    /// <summary>What an asynchronous encoder wants or has ready, passed on to <see cref="EncodeLoop"/>.</summary>
+    private void EventLoop()
     {
         try
         {
@@ -603,12 +560,13 @@ public sealed class H264Encoder : IDisposable
                 switch (mediaEvent.EventType)
                 {
                     case MediaEventTypes.TransformNeedInput:
-                        if (WaitForFrame() is not { } frame)
-                            return;
-                        Encode(frame.Frame, frame.Time);
+                        _feed.InputWanted();
                         break;
                     case MediaEventTypes.TransformHaveOutput:
-                        DrainOutput(single: true);
+                        _feed.OutputReady();
+                        break;
+                    case MediaEventTypes.Error:
+                        mediaEvent.Status.CheckError();
                         break;
                     case MediaEventTypes.TransformDrainComplete:
                         return;
@@ -625,21 +583,44 @@ public sealed class H264Encoder : IDisposable
         }
     }
 
-    private void SyncLoop()
+    private void EncodeLoop()
     {
         try
         {
+            // An asynchronous encoder says when it wants a frame; a synchronous one always takes the next.
+            var synchronous = _events is null;
+            if (synchronous)
+                _feed.InputWanted();
             while (!_stopping)
             {
-                if (WaitForFrame() is not { } frame)
-                    return;
-                Encode(frame.Frame, frame.Time);
-                DrainOutput(single: false);
+                switch (_feed.Next(out var next))
+                {
+                    case EncoderStep.Stop:
+                        return;
+                    case EncoderStep.TakeOutput:
+                        DrainOutput(single: true);
+                        break;
+                    case EncoderStep.GiveInput:
+                        // Media Foundation wants timestamps that only go forward.
+                        var time = Math.Max(next.Time, _lastSubmittedTime + 1);
+                        _lastSubmittedTime = time;
+                        Encode(next.Frame, time);
+                        if (synchronous)
+                        {
+                            DrainOutput(single: false);
+                            _feed.InputWanted();
+                        }
+                        break;
+                }
             }
         }
         catch (Exception ex) when (!_stopping)
         {
             Failed?.Invoke(ex);
+        }
+        catch (Exception)
+        {
+            // Shutting down.
         }
     }
 
@@ -824,16 +805,11 @@ public sealed class H264Encoder : IDisposable
     public void Dispose()
     {
         _stopping = true;
-        try
-        {
-            _frameReady.Release();
-        }
-        catch (SemaphoreFullException)
-        {
-        }
+        _feed.Stop();
+        // First the thread that uses the encoder, then the events: shutting down unblocks the GetEvent they wait in.
+        var stopped = Join(_thread, 2000);
         if (_events is not null)
         {
-            // Unblocks the GetEvent the encoder thread is waiting in.
             try
             {
                 using var shutdown = _transform.QueryInterface<IMFShutdown>();
@@ -843,10 +819,17 @@ public sealed class H264Encoder : IDisposable
             {
             }
         }
-        if (_thread is not null && !_thread.Join(TimeSpan.FromSeconds(2)))
-            Debug.WriteLine("Encoder thread did not stop in time.");
-        Release();
+        stopped |= Join(_thread, 500);
+        stopped &= Join(_eventThread, 1000);
+        // A thread still inside a driver that hangs would find the encoder freed under it, which ends the whole program:
+        // better to leave this one encoder in memory.
+        if (stopped)
+            Release();
+        else
+            Debug.WriteLine($"{Name} did not stop in time: left as it is.");
     }
+
+    private static bool Join(Thread? thread, int milliseconds) => thread is null || thread.Join(milliseconds);
 
     private void Release()
     {

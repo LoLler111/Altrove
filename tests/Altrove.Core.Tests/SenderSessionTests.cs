@@ -251,6 +251,62 @@ public class SenderSessionTests
     }
 
     [Fact]
+    public async Task Long_messages_pieces_and_microphone_packets_are_read_whole()
+    {
+        await using var receiver = await FakeReceiver.StartAsync();
+        await using var session = await SenderSession.ConnectAsync(receiver.Uri, Sender, CancellationToken.None);
+        var received = new System.Collections.Concurrent.ConcurrentQueue<object>();
+        session.KeyReceived += key => received.Enqueue(key.Text ?? "");
+        session.MicPacketReceived += packet => received.Enqueue(packet.ToArray()); // valid only during the call
+        await session.StartAsync(new FakeSource(), new EncoderSettings(1280, 720, 30, 9000), StreamModes.Mirror, CancellationToken.None);
+
+        byte[] Mic(int length, byte fill) => [VideoPacket.KindMic, .. new byte[VideoPacket.HeaderSize - 1], .. Enumerable.Repeat(fill, length)];
+        byte[] Key(string text) => Encoding.UTF8.GetBytes(new KeyMessage(Text: text).ToJson());
+        var longText = new string('è', 40_000); // longer than the read buffer
+        await receiver.SendRawAsync(Key(longText), WebSocketMessageType.Text);
+        await receiver.SendRawAsync(Mic(3, 7), WebSocketMessageType.Binary);
+        await receiver.SendRawAsync(Mic(30_000, 8), WebSocketMessageType.Binary, pieces: 3);
+        await receiver.SendRawAsync(Key("ciao"), WebSocketMessageType.Text, pieces: 4);
+        await receiver.SendRawAsync(Key("fine"), WebSocketMessageType.Text);
+
+        await WaitUntil(() => received.Count == 5);
+        var all = received.ToArray();
+        Assert.Equal(longText, all[0]);
+        Assert.Equal(new byte[] { 7, 7, 7 }, all[1]);
+        Assert.Equal(Enumerable.Repeat((byte)8, 30_000).ToArray(), all[2]);
+        Assert.Equal("ciao", all[3]);
+        Assert.Equal("fine", all[4]);
+    }
+
+    [Fact]
+    public async Task Capture_sound_and_pointer_threads_still_running_while_the_session_goes_away_do_no_harm()
+    {
+        await using var receiver = await FakeReceiver.StartAsync(features: [Features.Cursor, Features.TextInput]);
+        var session = await SenderSession.ConnectAsync(receiver.Uri, Sender, CancellationToken.None);
+        var source = new FakeSource();
+        await session.StartAsync(source, new EncoderSettings(1280, 720, 60, 8000), StreamModes.Mirror, CancellationToken.None);
+        using var stop = new CancellationTokenSource();
+        Task Hammer(Action action) => Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+                action();
+        });
+        var x = 0;
+        Task[] threads =
+        [
+            Hammer(() => session.SendAudio(new byte[20], 0)),
+            Hammer(() => session.SendCursor(new CursorMessage(1, Interlocked.Increment(ref x) % 100 / 100.0, 0.5, true), null)),
+            Hammer(() => session.SendTextInput(true)),
+            Hammer(() => source.Emit(Idr(MediaClock.NowMicros))),
+        ];
+        await Task.Delay(100);
+        await session.DisposeAsync();
+        await Task.Delay(50);
+        stop.Cancel();
+        await Task.WhenAll(threads); // throws what any of them threw
+    }
+
+    [Fact]
     public async Task Latency_the_receiver_pings_for_and_reports_reaches_the_stats()
     {
         await using var receiver = await FakeReceiver.StartAsync();
@@ -487,6 +543,18 @@ public class SenderSessionTests
         {
             var ws = await _socket.Task;
             await ws.SendAsync(Encoding.UTF8.GetBytes(message.ToJson()), WebSocketMessageType.Text, true, CancellationToken.None);
+        }
+
+        /// <summary>One message as it is, cut in <paramref name="pieces"/> WebSocket frames.</summary>
+        public async Task SendRawAsync(byte[] data, WebSocketMessageType type, int pieces = 1)
+        {
+            var ws = await _socket.Task;
+            for (var i = 0; i < pieces; i++)
+            {
+                var from = data.Length * i / pieces;
+                var to = data.Length * (i + 1) / pieces;
+                await ws.SendAsync(data.AsMemory(from, to - from), type, i == pieces - 1, CancellationToken.None);
+            }
         }
 
         public async Task<ControlMessage?> NextControlAsync(bool skipPings = false)

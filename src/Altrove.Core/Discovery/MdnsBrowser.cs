@@ -42,6 +42,8 @@ public sealed class MdnsBrowser : IDisposable
     private static readonly TimeSpan QuietQueryInterval = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan QuietSweepInterval = TimeSpan.FromMinutes(5);
 
+    private static readonly TimeSpan ReceiveErrorPause = TimeSpan.FromMilliseconds(250);
+
     private readonly string _service;
     private readonly TimeProvider _time;
     private readonly int _unicastPort;
@@ -282,6 +284,8 @@ public sealed class MdnsBrowser : IDisposable
             _prefixes[address] = prefix;
         if (_multicast)
             RefreshSharedListener(current, token);
+        // Windows drops the group with the interface: joined again when its address comes back (Wi-Fi off and on, sleep).
+        _joined.IntersectWith(current);
         foreach (var gone in _sockets.Keys.Where(a => !current.Contains(a)).ToList())
         {
             _sockets[gone].Dispose();
@@ -330,6 +334,16 @@ public sealed class MdnsBrowser : IDisposable
             }
             catch (SocketException)
             {
+                // While an interface goes away (Wi-Fi off, the PC going to sleep) every call can fail at once: without a
+                // pause this loop would take a whole core until the socket is replaced.
+                try
+                {
+                    await Task.Delay(ReceiveErrorPause, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
                 continue;
             }
             Interlocked.Increment(ref _packets);

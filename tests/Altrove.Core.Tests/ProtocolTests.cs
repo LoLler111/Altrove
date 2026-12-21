@@ -99,6 +99,29 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void Frames_are_labelled_by_what_comes_before_their_picture_data()
+    {
+        // Access unit delimiter and SEI in front, several slices, sizes around the 16 and 32 bytes read at a time.
+        for (var padding = 0; padding < 70; padding++)
+        {
+            byte[] sei = [0, 0, 1, 0x06, .. Enumerable.Repeat((byte)0x55, padding)];
+            byte[] idr = [0, 0, 0, 1, 0x09, 0x10, .. sei, 0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, .. sei, 0, 0, 1, 0x65, 3, 0, 0, 1, 0x65, 4];
+            Assert.Equal((true, true), H264.Describe(idr));
+            byte[] delta = [0, 0, 0, 1, 0x09, 0x10, .. sei, 0, 0, 1, 0x41, 3, 0, 0, 1, 0x41, 4];
+            Assert.Equal((false, false), H264.Describe(delta));
+            Assert.Equal(6, H264.NalUnits(idr).Count(n => n.Length > 0) - 1);
+
+            var cache = new ParameterSetCache();
+            Assert.Equal(idr, cache.Complete(idr).ToArray());
+            Assert.Equal(delta, cache.Complete(delta).ToArray());
+            byte[] bare = [.. sei, 0, 0, 1, 0x65, 5];
+            Assert.Equal((byte[])[0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, .. bare], cache.Complete(bare).ToArray());
+        }
+        Assert.Equal((false, false), H264.Describe(Array.Empty<byte>()));
+        Assert.Equal((false, false), H264.Describe(new byte[] { 0, 0, 1 }));
+    }
+
+    [Fact]
     public void Filler_bytes_count_only_filler_nal_units()
     {
         byte[] data = [0, 0, 0, 1, 0x41, 1, 2, 0, 0, 0, 1, 0x0C, 0xFF, 0xFF, 0xFF, 0x80];

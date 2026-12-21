@@ -129,6 +129,23 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
   le trasmissioni `GCSettings.LatencyMode = SustainedLowLatency` (`MainViewModel.UpdateQuiet`), niente raccolte complete
   bloccanti. Android: `VideoPacket.parse` legge il pacchetto nel buffer di Java-WebSocket senza copiarlo (la libreria
   ne alloca uno nuovo per ogni messaggio, verificato sulla 1.5.7: se si aggiorna la libreria va ricontrollato).
+- Turni dell'encoder: `Core/Video/EncoderFeed` (testato) decide se dare un fotogramma o prenderne uno. Gli encoder hardware
+  chiedono spesso il fotogramma dopo prima di aver dato quello di adesso: con un thread solo che aspettava lo schermo, quello
+  pronto restava dentro fino al cambiamento successivo (un fotogramma di ritardo). Ora un thread ascolta gli eventi
+  (`H264Encoder.EventLoop`) e un altro dà e prende (`EncodeLoop`, l'unico che tocca il MFT), prima le uscite. Va misurato sul
+  fisso: la voce «PC» della latenza prima e dopo.
+- Smontaggio: `RequestKeyframe` non prende `_frameLock` (lo chiama anche il thread dell'encoder, che `TearDown` aspetta con quel
+  lock in mano); un encoder i cui thread non si fermano in tempo resta in memoria invece di essere liberato sotto di loro.
+  Il semaforo di `SenderSession` non si libera mai (audio, puntatore ed encoder possono essere ancora dentro). `AudioHub` non
+  chiude mai una cattura con il lock preso: NAudio aspetta senza limite il suo thread, che poteva aspettare quel lock.
+- GPU persa (driver aggiornato o riavviato, `GraphicsDevice.IsLost`): la prima volta la catena si ricostruisce con gli stessi
+  pezzi, senza segnarli come rotti (prima restava l'encoder software fino alla chiusura di Altrove). Va verificato sul fisso
+  (Win+Ctrl+Maiusc+B riavvia il driver video).
+- Audio: se l'uscita predefinita di Windows cambia o sparisce (cuffie), `AudioHub` riavvia la cattura su quella nuova con lo
+  stesso formato, riprovando ogni 2 s finché qualcuno ascolta. Va verificato sul fisso.
+- Android: un decoder che si rompe in trasmissione viene rifatto (`receiver/DecoderRecovery.kt`, testato: attese crescenti, dal
+  secondo guasto di fila senza le opzioni a bassa latenza e con il decoder scelto dal sistema) e chiede un IDR; prima
+  l'immagine restava ferma fino a una nuova trasmissione. `AudioPlayer.queuedFrames`: il contatore di Android è a 32 bit.
 - Spazio su disco: `altrove.log` passa ad `altrove.old.log` oltre 1 MB (`App.RotateLog`, anche all'avvio), quindi al massimo ~2 MB;
   uno molto più grande (versioni prima della 0.8.4) tiene in `altrove.old.log` solo l'ultimo MB, da una riga intera. Nessun file
   temporaneo; impostazioni e token in `settings.json` (pochi KB), su Android solo SharedPreferences. Installazione ~190 MB
@@ -234,6 +251,9 @@ Testi per l'utente in italiano, commenti e nomi nel codice in inglese (come in S
 
 ## Test
 - `dotnet test tests/Altrove.Core.Tests`; Android: `./gradlew testDebugUnitTest` (JDK di Android Studio).
+- Da Linux (sessioni cloud) compila tutta la soluzione: `apt-get install dotnet-sdk-10.0`, poi
+  `dotnet build Altrove.slnx -p:EnableWindowsTargeting=true`. Il workflow Test si avvia a mano su un ramo
+  (`…/workflows/ci.yml/dispatches -f ref=<ramo>`): prova anche encoder software, cattura e ripiego su Windows.
 - `tools/Altrove.Cli` prova cattura ed encoder senza interfaccia: `record` ridecodifica con il decoder di Windows e salva un fotogramma.
 - Ricevitore Android nell'emulatore: `adb forward tcp:47800 tcp:47800`, poi `altrove-cli send localhost:47800`.
   La ricerca mDNS dall'emulatore non si vede (rete NAT): per provarla usare `altrove-cli announce` + `discover`.

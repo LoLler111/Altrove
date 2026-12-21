@@ -34,6 +34,9 @@ public sealed class GraphicsDevice : IDisposable
     public uint VendorId { get; }
     public bool IsSoftware { get; }
 
+    /// <summary>The GPU's driver was updated, restarted or crashed: nothing made on this device works any more.</summary>
+    public bool IsLost => Device.DeviceRemovedReason.Failure;
+
     public static GraphicsDevice CreateFor(MonitorInfo monitor)
     {
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();

@@ -27,6 +27,9 @@ import java.util.concurrent.TimeUnit
  * With nothing in the decoder and nothing arriving (a still PC screen sends nothing) the thread sleeps on the queue
  * until the next packet wakes it, instead of looking 200 times a second: that was most of what the app cost a
  * phone's battery while the picture stood still.
+ *
+ * A decoder that breaks while streaming is replaced ([DecoderRecovery]) and the sender asked for an IDR: the picture
+ * stops for a moment instead of staying frozen until the stream is started again.
  */
 class VideoDecoder(
     private val surface: Surface,
@@ -61,7 +64,14 @@ class VideoDecoder(
     @Volatile var decodeMillis = 0.0
         private set
 
-    val decoderName: String? get() = codec?.name
+    /** Kept apart from [codec]: asking a decoder just released for its name throws. */
+    @Volatile var decoderName: String? = null
+        private set
+
+    // Decoder thread only.
+    private val recovery = DecoderRecovery()
+    // No decoder for the moment: frames are thrown away without asking for an IDR each time the queue fills up.
+    @Volatile private var recovering = false
 
     // ---- Latency: from capture on the PC (the packet's instant, through [clock]) and from arrival here ----
 
@@ -101,6 +111,10 @@ class VideoDecoder(
 
     /** Takes a frame from the network thread. Before the first IDR, and when far behind, frames are dropped. */
     fun submit(packet: VideoPacket) {
+        if (recovering) {
+            droppedFrames++
+            return
+        }
         if (arrivals.size > 256) arrivals.clear() // frames dropped on the way never come to the screen
         arrivals[packet.presentationMicros] = System.nanoTime()
         if (queue.size > maxQueued && !packet.isKeyframe) {
@@ -145,58 +159,86 @@ class VideoDecoder(
 
     private fun loop() {
         requestKeyframe()
-        val info = MediaCodec.BufferInfo()
-        val queuedAt = HashMap<Long, Long>()
         try {
             while (running) {
-                // A decoder that swallowed a frame (some do) would keep the loop polling for an output that never comes.
-                if (inFlight > 0 && SystemClock.elapsedRealtime() - lastOutputAt > SWALLOWED_AFTER_MS) inFlight = 0
-                // Low latency, decoder busy: only peek at the queue, and wait on the decoder's output below instead.
-                val waitOnDecoder = lowLatency && codec != null && inFlight > 0
-                val packet = try {
-                    when {
-                        waitOnDecoder -> queue.poll()
-                        // Nothing to take out of the decoder: sleep until a packet comes (it wakes this at once).
-                        inFlight == 0 -> queue.poll(IDLE_WAIT_MS, TimeUnit.MILLISECONDS)
-                        else -> queue.poll(5, TimeUnit.MILLISECONDS)
+                try {
+                    decode()
+                } catch (e: Exception) {
+                    if (!running) break
+                    val wait = recovery.failed(SystemClock.elapsedRealtime())
+                    Log.w(TAG, "Decoder $decoderName failed, another one in $wait ms${if (recovery.plain) " (plain)" else ""}", e)
+                    recovering = true
+                    releaseCodec()
+                    try {
+                        Thread.sleep(wait)
+                    } catch (_: InterruptedException) {
+                        break
                     }
-                } catch (e: InterruptedException) {
-                    break
-                }
-                if (packet === GAP) {
+                    // Nothing from before the failure can be decoded: start over from a fresh IDR.
+                    queue.clear()
                     waitingForKeyframe = true
-                } else if (packet != null) {
-                    if (waitingForKeyframe) {
-                        if (!packet.isKeyframe) {
-                            droppedFrames++
-                        } else {
-                            waitingForKeyframe = false
-                        }
-                    }
-                    if (!waitingForKeyframe) {
-                        if (codec == null) codec = configure(packet) ?: run {
-                            waitingForKeyframe = true
-                            null
-                        }
-                        codec?.let { queueInput(it, packet, info, queuedAt) }
+                    recovering = false
+                    requestKeyframe()
+                }
+            }
+        } finally {
+            releaseCodec()
+        }
+    }
+
+    private fun releaseCodec() {
+        val old = codec ?: return
+        codec = null
+        decoderName = null
+        inFlight = 0
+        runCatching { old.stop() }
+        runCatching { old.release() }
+    }
+
+    /** Decodes until [release]; throws when the decoder breaks. */
+    private fun decode() {
+        val info = MediaCodec.BufferInfo()
+        val queuedAt = HashMap<Long, Long>()
+        while (running) {
+            // A decoder that swallowed a frame (some do) would keep the loop polling for an output that never comes.
+            if (inFlight > 0 && SystemClock.elapsedRealtime() - lastOutputAt > SWALLOWED_AFTER_MS) inFlight = 0
+            // Low latency, decoder busy: only peek at the queue, and wait on the decoder's output below instead.
+            val waitOnDecoder = lowLatency && codec != null && inFlight > 0
+            val packet = try {
+                when {
+                    waitOnDecoder -> queue.poll()
+                    // Nothing to take out of the decoder: sleep until a packet comes (it wakes this at once).
+                    inFlight == 0 -> queue.poll(IDLE_WAIT_MS, TimeUnit.MILLISECONDS)
+                    else -> queue.poll(5, TimeUnit.MILLISECONDS)
+                }
+            } catch (e: InterruptedException) {
+                return
+            }
+            if (packet === GAP) {
+                waitingForKeyframe = true
+            } else if (packet != null) {
+                if (waitingForKeyframe) {
+                    if (!packet.isKeyframe) {
+                        droppedFrames++
+                    } else {
+                        waitingForKeyframe = false
                     }
                 }
-                codec?.let { drainOutput(it, info, queuedAt, if (waitOnDecoder && packet == null) OUTPUT_WAIT_US else 0) }
+                if (!waitingForKeyframe) {
+                    if (codec == null) codec = configure(packet) ?: run {
+                        waitingForKeyframe = true
+                        null
+                    }
+                    codec?.let { queueInput(it, packet, info, queuedAt) }
+                }
             }
-        } catch (e: Exception) {
-            if (running) Log.w(TAG, "Decoder failed", e)
-        } finally {
-            try {
-                codec?.stop()
-            } catch (_: Exception) {
-            }
-            codec?.release()
-            codec = null
+            codec?.let { drainOutput(it, info, queuedAt, if (waitOnDecoder && packet == null) OUTPUT_WAIT_US else 0) }
         }
     }
 
     private val mime = mimeOf(videoCodec)
 
+    /** A decoder ready for [keyframe]; null when that lacks the parameter sets (another one is asked for). Throws when none can be made. */
     private fun configure(keyframe: VideoPacket): MediaCodec? {
         // H.264: SPS in csd-0 and PPS in csd-1. HEVC: VPS, SPS and PPS together in csd-0.
         val csd: List<ByteArray>? = if (videoCodec == VideoCodecs.HEVC) {
@@ -208,18 +250,20 @@ class VideoDecoder(
             requestKeyframe()
             return null
         }
+        val plain = recovery.plain
         val format = MediaFormat.createVideoFormat(mime, width, height).apply {
             csd.forEachIndexed { i, bytes -> setByteBuffer("csd-$i", java.nio.ByteBuffer.wrap(bytes)) }
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
+            if (plain) return@apply
             setInteger(MediaFormat.KEY_PRIORITY, 0) // real time
             setInteger(MediaFormat.KEY_OPERATING_RATE, fps.coerceAtLeast(30))
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             // Vendor switches for the same thing on older Qualcomm and Exynos firmware; unknown keys are ignored.
             setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
             setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
             setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
         }
-        val name = pickDecoder(format)
+        val name = if (plain) null else pickDecoder(format)
         val codec = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(mime)
         return try {
             codec.configure(format, surface, null, 0)
@@ -233,12 +277,13 @@ class VideoDecoder(
             runCatching { codec.setOnFrameRenderedListener({ _, pts, nanos -> countLatency(pts, nanos, onScreen = true) }, null) }
             codec.start()
             inFlight = 0
+            decoderName = codec.name
+            recovery.started(SystemClock.elapsedRealtime())
             Log.i(TAG, "Decoding $mime ${width}x$height with ${codec.name}${if (lowLatency) " (low latency)" else ""}")
             codec
         } catch (e: Exception) {
-            Log.w(TAG, "Cannot configure ${codec.name}", e)
             codec.release()
-            null
+            throw e
         }
     }
 

@@ -43,6 +43,22 @@ jobs:
         shell: pwsh
         run: dotnet build Altrove.slnx -c Release
 
+      # The runner has no GPU: this tries the encoder's threads with Windows' software encoder, then the whole chain
+      # (capture, conversion, encoder) with an encoder that breaks halfway. Hardware encoders need a real PC.
+      - name: Encoder e cattura (senza GPU)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $cli = (Get-ChildItem tools/Altrove.Cli/bin/Release -Recurse -Filter altrove-cli.exe)[0].FullName
+          $out = & $cli stress encode --seconds 10 --fps 30 2>&1 | Out-String
+          Write-Host $out
+          if ($out -match 'Errore encoder' -or $out -notmatch '(\d+) fotogrammi, (\d+) codificati') { throw 'stress encode' }
+          if ([int]$Matches[2] -lt 30) { throw "Solo $($Matches[2]) fotogrammi codificati" }
+          foreach ($extra in @(), @('--simulate-failure', '1')) {
+            & $cli record --seconds 6 @extra
+            if ($LASTEXITCODE -ne 0) { throw "record $extra" }
+          }
+
       - name: Test Android
         shell: pwsh
         run: android/gradlew.bat -p android testDebugUnitTest --console=plain

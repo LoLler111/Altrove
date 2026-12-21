@@ -43,6 +43,7 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
     private volatile bool _disposed;
     private int _recovering;
     private int _recoveries;
+    private bool _gpuWasLost;
 
     /// <param name="includeCursor">False when the receiver draws the pointer itself (<c>CursorTracker</c>): it is left out of the picture.</param>
     public ScreenVideoSource(MonitorInfo monitor, bool preferSoftware = false, bool includeCursor = true)
@@ -363,14 +364,22 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
                 if (_disposed)
                     return;
                 before = EncoderName;
-                if (encoder is { IsHardware: true })
+                // The whole GPU went away (its driver was updated or restarted, the PC slept): no part of it is to blame,
+                // and all of them work again on a new device. Leaving them out meant the software encoder until Altrove
+                // was closed. Only once per source: a part that itself brings the driver down is left out the second time.
+                var gpuLost = _device is { IsLost: true } && !_gpuWasLost;
+                _gpuWasLost |= gpuLost;
+                if (!gpuLost && encoder is { IsHardware: true })
                     BrokenEncoders.TryAdd(encoder.Name, 0);
-                if (converter is { ProducesTextures: true } && _device is { } device)
+                if (!gpuLost && converter is { ProducesTextures: true } && _device is { } device)
                     BrokenGpuConverters.TryAdd(device.AdapterName, 0);
                 TearDown();
                 // From here a failure of the new parts starts another round.
                 Interlocked.Exchange(ref _recovering, 0);
-                Build(_settings!);
+                if (gpuLost)
+                    BuildOnReturningGpu(_settings!);
+                else
+                    Build(_settings!);
                 after = EncoderName;
             }
         }
@@ -382,13 +391,34 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
         Recovered?.Invoke(new VideoRecovery(before, after, error));
     }
 
+    /// <summary>
+    /// A driver that restarts takes a moment: until then Windows offers no GPU, or only its basic one without a hardware
+    /// encoder. Caller holds <see cref="_lock"/>.
+    /// </summary>
+    private void BuildOnReturningGpu(EncoderSettings settings)
+    {
+        const int attempts = 4;
+        for (var attempt = 1; ; attempt++)
+        {
+            Thread.Sleep(750);
+            try
+            {
+                Build(settings);
+                return;
+            }
+            catch (Exception) when (attempt < attempts)
+            {
+                // not back yet
+            }
+        }
+    }
+
+    // Without _frameLock: the encoder's own thread asks for a keyframe when the send queue overflows, and TearDown holds
+    // the lock while it waits for that thread (it waited its whole two seconds, then freed an encoder still in use).
     public void RequestKeyframe()
     {
-        lock (_frameLock)
-        {
-            if (!_disposed)
-                _encoder?.RequestKeyframe();
-        }
+        if (!_disposed)
+            _encoder?.RequestKeyframe();
     }
 
     public void SetBitrate(int kbps)
@@ -405,13 +435,16 @@ public sealed class ScreenVideoSource : IEncodedVideoSource
 
     public ValueTask DisposeAsync()
     {
-        lock (_lock)
+        // Tearing down waits for the capture and the encoder (driver calls): as with the start, off the UI thread.
+        return new ValueTask(Task.Run(() =>
         {
-            if (_disposed)
-                return ValueTask.CompletedTask;
-            _disposed = true;
-            TearDown();
-        }
-        return ValueTask.CompletedTask;
+            lock (_lock)
+            {
+                if (_disposed)
+                    return;
+                _disposed = true;
+                TearDown();
+            }
+        }));
     }
 }

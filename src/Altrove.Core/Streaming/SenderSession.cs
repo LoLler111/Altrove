@@ -81,6 +81,7 @@ public sealed class SenderSession : IAsyncDisposable
     internal const int MaxQueuedAudio = 50;
 
     private readonly ClientWebSocket _socket;
+    private readonly MessageReader _reader;
     private readonly CancellationTokenSource _stop = new();
     private readonly object _lock = new();
     private readonly Queue<byte[]> _video = new();
@@ -118,9 +119,10 @@ public sealed class SenderSession : IAsyncDisposable
     internal static TimeSpan SilenceLimit = TimeSpan.FromSeconds(8);
     private long _lastHeardMs;
 
-    private SenderSession(ClientWebSocket socket, HelloMessage receiver)
+    private SenderSession(ClientWebSocket socket, MessageReader reader, HelloMessage receiver)
     {
         _socket = socket;
+        _reader = reader;
         Receiver = receiver;
     }
 
@@ -176,10 +178,11 @@ public sealed class SenderSession : IAsyncDisposable
             timeout.CancelAfter(ConnectTimeout);
             await socket.ConnectAsync(receiver, timeout.Token);
             await SendTextAsync(socket, self.ToJson(), timeout.Token);
+            var reader = new MessageReader(socket);
             HelloMessage? hello = null;
             while (hello is null)
             {
-                var text = await ReceiveTextAsync(socket, timeout.Token)
+                var text = await reader.NextTextAsync(timeout.Token)
                     ?? throw new IOException("Il ricevitore ha chiuso la connessione.");
                 switch (ControlMessage.Parse(text))
                 {
@@ -202,9 +205,9 @@ public sealed class SenderSession : IAsyncDisposable
                     await SendTextAsync(socket, new ByeMessage(ByeReasons.Pairing).ToJson(), timeout.Token);
                     throw new IOException($"{hello.Name} chiede un PIN per collegarsi: usa Altrove sul PC.");
                 }
-                await PairAsync(socket, hello, pairing, timeout, token);
+                await PairAsync(socket, reader, hello, pairing, timeout, token);
             }
-            return new SenderSession(socket, hello);
+            return new SenderSession(socket, reader, hello);
         }
         catch
         {
@@ -216,14 +219,14 @@ public sealed class SenderSession : IAsyncDisposable
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(8);
 
     /// <summary>pair → paired, with a PIN typed by the user when the receiver does not know (or no longer knows) the token.</summary>
-    private static async Task PairAsync(ClientWebSocket socket, HelloMessage receiver, IPairingHandler pairing,
+    private static async Task PairAsync(ClientWebSocket socket, MessageReader reader, HelloMessage receiver, IPairingHandler pairing,
         CancellationTokenSource timeout, CancellationToken userToken)
     {
         var saved = pairing.TokenFor(receiver.Id);
         await SendTextAsync(socket, new PairMessage(Token: saved).ToJson(), timeout.Token);
         while (true)
         {
-            var text = await ReceiveTextAsync(socket, timeout.Token)
+            var text = await reader.NextTextAsync(timeout.Token)
                 ?? throw new IOException($"{receiver.Name} ha chiuso la connessione durante l'abbinamento.");
             switch (ControlMessage.Parse(text))
             {
@@ -284,13 +287,13 @@ public sealed class SenderSession : IAsyncDisposable
 
     public event Action? MicStopped;
 
-    /// <summary>One packet of the receiver's microphone (binary kind 3, header stripped), on the network thread.</summary>
+    /// <summary>One packet of the receiver's microphone (binary kind 3, header stripped), on the network thread; valid only during the call.</summary>
     public event Action<ReadOnlyMemory<byte>>? MicPacketReceived;
 
-    private void OnBinary(byte[] packet)
+    private void OnBinary(ReadOnlyMemory<byte> packet)
     {
-        if (packet.Length > VideoPacket.HeaderSize && packet[0] == VideoPacket.KindMic)
-            MicPacketReceived?.Invoke(packet.AsMemory(VideoPacket.HeaderSize));
+        if (packet.Length > VideoPacket.HeaderSize && packet.Span[0] == VideoPacket.KindMic)
+            MicPacketReceived?.Invoke(packet[VideoPacket.HeaderSize..]);
     }
 
     /// <summary>Raised on a network thread when the receiver asks to change settings.</summary>
@@ -337,7 +340,7 @@ public sealed class SenderSession : IAsyncDisposable
             _announced = start;
             _control.Enqueue(start.ToJson());
         }
-        _wake.Release();
+        Wake();
         await source.StartAsync(settings with { BitrateKbps = _adaptive.CurrentKbps }, token);
     }
 
@@ -389,7 +392,7 @@ public sealed class SenderSession : IAsyncDisposable
                 _audio.Dequeue();
             _audio.Enqueue(packet);
         }
-        _wake.Release();
+        Wake();
     }
 
     /// <summary>Tells the receiver what is streaming and what it may change (feature <see cref="Features.Configure"/>).</summary>
@@ -456,7 +459,7 @@ public sealed class SenderSession : IAsyncDisposable
         }
         if (askKeyframe)
             _source?.RequestKeyframe();
-        _wake.Release();
+        Wake();
     }
 
     /// <summary>The codec of the frames going out now, as the receiver was told in the last start.</summary>
@@ -483,7 +486,7 @@ public sealed class SenderSession : IAsyncDisposable
                 _control.Enqueue(shape.Encode());
             _cursor = position.ToJson();
         }
-        _wake.Release();
+        Wake();
     }
 
     /// <summary>True when the receiver already has this shape: the caller need not render it again.</summary>
@@ -493,11 +496,23 @@ public sealed class SenderSession : IAsyncDisposable
             return _cursorShapesSent.Contains(id);
     }
 
+    /// <summary>
+    /// There is something in the queues (put there before this call). One pending wake is enough: the send loop empties
+    /// every queue each time. Safe from any thread at any time, also while the session is being let go: the semaphore is
+    /// never disposed, because the capture, sound and pointer threads may be inside this while <see cref="DisposeAsync"/>
+    /// runs, and an exception on one of them could end the whole program.
+    /// </summary>
+    private void Wake()
+    {
+        if (_wake.CurrentCount == 0)
+            _wake.Release();
+    }
+
     private void EnqueueControl(ControlMessage message)
     {
         lock (_lock)
             _control.Enqueue(message.ToJson());
-        _wake.Release();
+        Wake();
     }
 
     private async Task SendLoopAsync()
@@ -581,7 +596,7 @@ public sealed class SenderSession : IAsyncDisposable
         {
             while (!token.IsCancellationRequested)
             {
-                var text = await ReceiveTextAsync(_socket, token, OnBinary);
+                var text = await _reader.NextTextAsync(token, OnBinary);
                 if (text is null)
                 {
                     // Closed without a goodbye: the app was killed, or the network took the connection down.
@@ -753,7 +768,7 @@ public sealed class SenderSession : IAsyncDisposable
                     _finalMessage = bye;
                     _control.Enqueue(bye);
                 }
-                _wake.Release();
+                Wake();
                 try
                 {
                     await _sendLoop.WaitAsync(TimeSpan.FromSeconds(1));
@@ -782,25 +797,44 @@ public sealed class SenderSession : IAsyncDisposable
     private static Task SendTextAsync(ClientWebSocket socket, string text, CancellationToken token) =>
         socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, token);
 
-    /// <summary>The next text message; binary ones go to <paramref name="onBinary"/> (the receiver's microphone), or are skipped. Null when the socket closes.</summary>
-    private static async Task<string?> ReceiveTextAsync(ClientWebSocket socket, CancellationToken token, Action<byte[]>? onBinary = null)
+    /// <summary>
+    /// Reads the receiver's messages into buffers it keeps: touches, the pointer and the microphone bring a few hundred
+    /// small ones a second, and a new 16 KB buffer for each was most of the garbage made during a stream.
+    /// </summary>
+    private sealed class MessageReader(ClientWebSocket socket)
     {
-        var buffer = new byte[16 * 1024];
-        using var message = new MemoryStream();
-        while (true)
+        private const int MaxMessage = 1024 * 1024;
+        private readonly byte[] _buffer = new byte[16 * 1024];
+        // Messages longer than the buffer, or that come in pieces.
+        private readonly MemoryStream _long = new();
+
+        /// <summary>
+        /// The next text message; binary ones go to <paramref name="onBinary"/> (the receiver's microphone, valid only
+        /// during the call), or are skipped. Null when the socket closes.
+        /// </summary>
+        public async Task<string?> NextTextAsync(CancellationToken token, Action<ReadOnlyMemory<byte>>? onBinary = null)
         {
-            var result = await socket.ReceiveAsync(buffer, token);
-            if (result.MessageType == WebSocketMessageType.Close)
-                return null;
-            message.Write(buffer, 0, result.Count);
-            if (message.Length > 1024 * 1024)
-                throw new IOException("Control message too large.");
-            if (!result.EndOfMessage)
-                continue;
-            if (result.MessageType == WebSocketMessageType.Text)
-                return Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
-            onBinary?.Invoke(message.ToArray());
-            message.SetLength(0);
+            _long.SetLength(0);
+            while (true)
+            {
+                var result = await socket.ReceiveAsync(_buffer.AsMemory(), token);
+                if (result.MessageType == WebSocketMessageType.Close)
+                    return null;
+                ReadOnlyMemory<byte> message = _buffer.AsMemory(0, result.Count);
+                if (!result.EndOfMessage || _long.Length > 0)
+                {
+                    _long.Write(message.Span);
+                    if (_long.Length > MaxMessage)
+                        throw new IOException("Control message too large.");
+                    if (!result.EndOfMessage)
+                        continue;
+                    message = _long.GetBuffer().AsMemory(0, (int)_long.Length);
+                }
+                if (result.MessageType == WebSocketMessageType.Text)
+                    return Encoding.UTF8.GetString(message.Span);
+                onBinary?.Invoke(message);
+                _long.SetLength(0);
+            }
         }
     }
 
@@ -821,6 +855,5 @@ public sealed class SenderSession : IAsyncDisposable
         }
         _socket.Dispose();
         _stop.Dispose();
-        _wake.Dispose();
     }
 }

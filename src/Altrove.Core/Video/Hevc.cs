@@ -19,22 +19,24 @@ public static class Hevc
     /// <summary>A picture a decoder can start from (IRAP: BLA, IDR, CRA): with no B-frames nothing before it is needed.</summary>
     public static bool IsKeyframe(int nalType) => nalType is >= NalBlaWLp and <= NalCra;
 
+    /// <summary>Picture data of any kind: the slice types, below the parameter sets.</summary>
+    public static bool IsSlice(int nalType) => nalType is >= 0 and < NalVps;
+
+    /// <summary>What the access unit holds, up to its first slice (as <see cref="H264.Describe"/>).</summary>
     public static (bool HasIdr, bool HasParameterSets) Describe(ReadOnlyMemory<byte> annexB)
     {
-        bool idr = false, vps = false, sps = false, pps = false;
-        foreach (var nal in H264.NalUnits(annexB))
+        var data = annexB.Span;
+        bool vps = false, sps = false, pps = false;
+        for (var nal = H264.NextNal(data, 0); nal >= 0; nal = H264.NextNal(data, nal))
         {
-            var type = NalType(nal.Span);
-            if (IsKeyframe(type))
-                idr = true;
-            else if (type == NalVps)
-                vps = true;
-            else if (type == NalSps)
-                sps = true;
-            else if (type == NalPps)
-                pps = true;
+            var type = NalType(data[nal..]);
+            if (IsSlice(type))
+                return (IsKeyframe(type), vps && sps && pps);
+            vps |= type == NalVps;
+            sps |= type == NalSps;
+            pps |= type == NalPps;
         }
-        return (idr, vps && sps && pps);
+        return (false, vps && sps && pps);
     }
 
     public static int FillerBytes(ReadOnlyMemory<byte> annexB) =>

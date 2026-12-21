@@ -56,6 +56,7 @@ public sealed class ScreenCapture : IDisposable
     private GraphicsCaptureSession _session;
     private TimeSpan? _minimumInterval;
     private bool _started;
+    private volatile bool _includesCursor;
     private readonly object _lock = new();
     private SizeInt32 _size;
     private bool _disposed;
@@ -79,6 +80,7 @@ public sealed class ScreenCapture : IDisposable
         _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device.WinRtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, PoolBuffers, _size);
         _pool.FrameArrived += OnFrameArrived;
         _session = CreateSession(includeCursor);
+        _includesCursor = includeCursor;
     }
 
     private GraphicsCaptureSession CreateSession(bool includeCursor)
@@ -97,14 +99,19 @@ public sealed class ScreenCapture : IDisposable
     /// </summary>
     public void SetIncludeCursor(bool includeCursor)
     {
+        // Asked at every move of the pointer (125 times a second), nearly always for what it already is: without the
+        // lock, which is held while a frame is converted.
+        if (_includesCursor == includeCursor)
+            return;
         lock (_lock)
         {
-            if (_disposed || _session.IsCursorCaptureEnabled == includeCursor)
+            if (_disposed || _includesCursor == includeCursor)
                 return;
             var old = _session;
             _session = CreateSession(includeCursor);
             if (_started)
                 _session.StartCapture();
+            _includesCursor = includeCursor;
             old.Dispose();
         }
     }

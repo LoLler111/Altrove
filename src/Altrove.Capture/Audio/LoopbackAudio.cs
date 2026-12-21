@@ -3,6 +3,7 @@ using Altrove.Core.Protocol;
 using Concentus;
 using Concentus.Enums;
 using NAudio.CoreAudioApi;
+using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wave;
 
 namespace Altrove.Capture.Audio;
@@ -20,6 +21,7 @@ public sealed class LoopbackAudio : IDisposable
     private const int FrameSamples = SampleRate * FrameMs / 1000; // per channel
 
     private readonly WasapiLoopbackCapture _capture;
+    private readonly OutputWatcher? _watcher;
     private readonly IOpusEncoder? _opus;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly short[] _frame = new short[FrameSamples * Channels];
@@ -38,14 +40,16 @@ public sealed class LoopbackAudio : IDisposable
             _opus = OpusCodecFactory.CreateEncoder(SampleRate, Channels, OpusApplication.OPUS_APPLICATION_RESTRICTED_LOWDELAY);
             _opus.Bitrate = 128_000;
         }
-        _capture = new WasapiLoopbackCapture();
+        var device = WasapiLoopbackCapture.GetDefaultLoopbackCaptureDevice();
+        DeviceName = NameOf(device);
+        _capture = new WasapiLoopbackCapture(device);
         _capture.DataAvailable += OnData;
         _capture.RecordingStopped += (_, e) =>
         {
             if (e.Exception is not null)
                 Failed?.Invoke(e.Exception);
         };
-        DeviceName = TryDeviceName();
+        _watcher = OutputWatcher.TryCreate(device.ID, () => OutputChanged?.Invoke());
     }
 
     public string Codec { get; }
@@ -53,12 +57,21 @@ public sealed class LoopbackAudio : IDisposable
     /// <summary>The Windows output being captured, for the status line.</summary>
     public string DeviceName { get; }
 
-    public AudioStartMessage Format => new(Codec, SampleRate, Channels, FrameMs);
+    public AudioStartMessage Format => FormatOf(Codec);
+
+    /// <summary>What receivers are told before the packets: the same for every capture in <paramref name="codec"/>.</summary>
+    public static AudioStartMessage FormatOf(string codec) => new(codec, SampleRate, Channels, FrameMs);
 
     /// <summary>One packet ready, with its time in microseconds; raised on the capture thread.</summary>
     public event Action<byte[], long>? PacketReady;
 
     public event Action<Exception>? Failed;
+
+    /// <summary>
+    /// Windows plays through another output now (headphones plugged in, a Bluetooth speaker): this capture stays on the old
+    /// one, silent. Raised on one of Windows' threads, which must not be kept waiting nor dispose this.
+    /// </summary>
+    public event Action? OutputChanged;
 
     public void Start() => _capture.StartRecording();
 
@@ -130,12 +143,11 @@ public sealed class LoopbackAudio : IDisposable
 
     private static short ToShort(float value) => (short)Math.Clamp((int)Math.Round(value * 32767f), short.MinValue, short.MaxValue);
 
-    private static string TryDeviceName()
+    private static string NameOf(MMDevice device)
     {
         try
         {
-            using var enumerator = new MMDeviceEnumerator();
-            return enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia).FriendlyName;
+            return device.FriendlyName;
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
         {
@@ -145,6 +157,7 @@ public sealed class LoopbackAudio : IDisposable
 
     public void Dispose()
     {
+        _watcher?.Dispose();
         try
         {
             _capture.StopRecording();
@@ -153,5 +166,73 @@ public sealed class LoopbackAudio : IDisposable
         {
         }
         _capture.Dispose();
+    }
+
+    /// <summary>Tells when Windows' default output is no longer the one captured.</summary>
+    private sealed class OutputWatcher : IMMNotificationClient, IDisposable
+    {
+        private readonly MMDeviceEnumerator _enumerator = new();
+        private readonly string _captured;
+        private readonly Action _changed;
+        private volatile bool _disposed;
+
+        private OutputWatcher(string captured, Action changed)
+        {
+            _captured = captured;
+            _changed = changed;
+        }
+
+        /// <summary>Null where Windows does not allow it: the capture then stays on its output, as it always did.</summary>
+        public static OutputWatcher? TryCreate(string captured, Action changed)
+        {
+            var watcher = new OutputWatcher(captured, changed);
+            try
+            {
+                if (watcher._enumerator.RegisterEndpointNotificationCallback(watcher) >= 0)
+                    return watcher;
+            }
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidCastException)
+            {
+            }
+            watcher._enumerator.Dispose();
+            return null;
+        }
+
+        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId)
+        {
+            if (!_disposed && flow == DataFlow.Render && role == Role.Multimedia && defaultDeviceId != _captured)
+                _changed();
+        }
+
+        public void OnDeviceStateChanged(string deviceId, DeviceState newState)
+        {
+        }
+
+        public void OnDeviceAdded(string pwstrDeviceId)
+        {
+        }
+
+        public void OnDeviceRemoved(string deviceId)
+        {
+        }
+
+        public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key)
+        {
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            try
+            {
+                _enumerator.UnregisterEndpointNotificationCallback(this);
+            }
+            catch (System.Runtime.InteropServices.COMException)
+            {
+            }
+            _enumerator.Dispose();
+        }
     }
 }
