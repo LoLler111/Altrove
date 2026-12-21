@@ -38,6 +38,7 @@ del "%~dp0prova.h264" "%~dp0prova.h265" >nul 2>&1
 if exist "%~dp0prova.bmp" move /y "%~dp0prova.bmp" "%~dp0immagine-%COMPUTERNAME%.bmp" >nul
 type "%OUT%"
 echo.
+findstr /c:"schermo era fermo" "%OUT%" >nul && echo ATTENZIONE: in qualche giro lo schermo era fermo. Rifai la prova con il cronometro in vista.
 echo Fatto. Manda risultato-%COMPUTERNAME%.txt.
 pause
 exit /b 0
